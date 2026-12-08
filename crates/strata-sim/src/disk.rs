@@ -4,12 +4,30 @@ use std::io;
 use strata_core::Disk;
 
 #[derive(Debug, Clone, Default)]
+struct SimFile {
+    data: Vec<u8>,
+    synced_len: usize,
+    created_synced: bool,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct SimDisk {
-    files: BTreeMap<String, Vec<u8>>,
+    files: BTreeMap<String, SimFile>,
 }
 
 impl SimDisk {
-    fn file_mut(&mut self, name: &str) -> io::Result<&mut Vec<u8>> {
+    pub fn crash(&mut self) {
+        self.files.retain(|_, file| file.created_synced);
+        for file in self.files.values_mut() {
+            file.data.truncate(file.synced_len);
+        }
+    }
+
+    fn file(&self, name: &str) -> io::Result<&SimFile> {
+        self.files.get(name).ok_or_else(|| not_found(name))
+    }
+
+    fn file_mut(&mut self, name: &str) -> io::Result<&mut SimFile> {
         self.files.get_mut(name).ok_or_else(|| not_found(name))
     }
 }
@@ -23,21 +41,36 @@ impl Disk for SimDisk {
         self.files
             .entry(name.to_string())
             .or_default()
+            .data
             .extend_from_slice(bytes);
         Ok(())
     }
 
-    fn read_all(&self, name: &str) -> io::Result<Vec<u8>> {
-        self.files.get(name).cloned().ok_or_else(|| not_found(name))
+    fn read_at(&self, name: &str, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+        let data = &self.file(name)?.data;
+        usize::try_from(offset)
+            .ok()
+            .and_then(|start| data.get(start..start.checked_add(len)?))
+            .map(<[u8]>::to_vec)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))
+    }
+
+    fn len(&self, name: &str) -> io::Result<u64> {
+        Ok(self.file(name)?.data.len() as u64)
     }
 
     fn sync(&mut self, name: &str) -> io::Result<()> {
-        self.file_mut(name).map(|_| ())
+        let file = self.file_mut(name)?;
+        file.synced_len = file.data.len();
+        file.created_synced = true;
+        Ok(())
     }
 
     fn truncate(&mut self, name: &str, len: u64) -> io::Result<()> {
         let len = usize::try_from(len).map_err(io::Error::other)?;
-        self.file_mut(name)?.resize(len, 0);
+        let file = self.file_mut(name)?;
+        file.data.resize(len, 0);
+        file.synced_len = file.synced_len.min(len);
         Ok(())
     }
 
@@ -50,29 +83,62 @@ impl Disk for SimDisk {
 mod tests {
     use super::*;
 
+    fn contents(disk: &SimDisk, name: &str) -> Vec<u8> {
+        disk.read_at(name, 0, disk.len(name).unwrap() as usize)
+            .unwrap()
+    }
+
     #[test]
     fn append_read_truncate_round_trip() {
         let mut disk = SimDisk::default();
         disk.append("b.log", b"hello").unwrap();
         disk.append("b.log", b" world").unwrap();
         disk.append("a.log", b"x").unwrap();
-        disk.sync("b.log").unwrap();
-        assert_eq!(disk.read_all("b.log").unwrap(), b"hello world");
+        assert_eq!(disk.len("b.log").unwrap(), 11);
+        assert_eq!(disk.read_at("b.log", 6, 5).unwrap(), b"world");
         disk.truncate("b.log", 5).unwrap();
-        assert_eq!(disk.read_all("b.log").unwrap(), b"hello");
+        assert_eq!(contents(&disk, "b.log"), b"hello");
         assert_eq!(disk.list().unwrap(), vec!["a.log", "b.log"]);
     }
 
     #[test]
-    fn missing_file_is_not_found() {
+    fn read_past_end_and_missing_file_fail() {
         let mut disk = SimDisk::default();
+        disk.append("a", b"abc").unwrap();
         assert_eq!(
-            disk.read_all("nope").unwrap_err().kind(),
+            disk.read_at("a", 2, 2).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+        assert_eq!(
+            disk.read_at("nope", 0, 0).unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
         assert_eq!(
             disk.truncate("nope", 0).unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
+    }
+
+    #[test]
+    fn crash_keeps_only_synced_bytes_and_files() {
+        let mut disk = SimDisk::default();
+        disk.append("kept", b"durable").unwrap();
+        disk.sync("kept").unwrap();
+        disk.append("kept", b" volatile").unwrap();
+        disk.append("lost", b"never synced").unwrap();
+        disk.crash();
+        assert_eq!(disk.list().unwrap(), vec!["kept"]);
+        assert_eq!(contents(&disk, "kept"), b"durable");
+    }
+
+    #[test]
+    fn truncate_below_synced_length_is_not_undone_by_crash() {
+        let mut disk = SimDisk::default();
+        disk.append("f", b"abcdef").unwrap();
+        disk.sync("f").unwrap();
+        disk.truncate("f", 2).unwrap();
+        disk.append("f", b"XYZW").unwrap();
+        disk.crash();
+        assert_eq!(contents(&disk, "f"), b"ab");
     }
 }

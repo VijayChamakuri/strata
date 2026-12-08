@@ -8,7 +8,8 @@ pub trait Clock {
 
 pub trait Disk {
     fn append(&mut self, name: &str, bytes: &[u8]) -> io::Result<()>;
-    fn read_all(&self, name: &str) -> io::Result<Vec<u8>>;
+    fn read_at(&self, name: &str, offset: u64, len: usize) -> io::Result<Vec<u8>>;
+    fn len(&self, name: &str) -> io::Result<u64>;
     fn sync(&mut self, name: &str) -> io::Result<()>;
     fn truncate(&mut self, name: &str, len: u64) -> io::Result<()>;
     fn list(&self) -> io::Result<Vec<String>>;

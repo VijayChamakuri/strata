@@ -1,57 +1,87 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use strata_core::Disk;
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct FsDisk {
     dir: PathBuf,
+    files: BTreeMap<String, File>,
+    created: BTreeSet<String>,
 }
 
 impl FsDisk {
     pub fn open(dir: impl AsRef<Path>) -> io::Result<Self> {
+        let dir = dir.as_ref().to_path_buf();
         fs::create_dir_all(&dir)?;
+        let mut files = BTreeMap::new();
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                files.insert(name, open_rw(&entry.path(), false)?);
+            }
+        }
         Ok(Self {
-            dir: dir.as_ref().to_path_buf(),
+            dir,
+            files,
+            created: BTreeSet::new(),
         })
     }
+
+    fn file(&self, name: &str) -> io::Result<&File> {
+        self.files
+            .get(name)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, name.to_string()))
+    }
+}
+
+fn open_rw(path: &Path, create: bool) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .append(true)
+        .create_new(create)
+        .open(path)
 }
 
 impl Disk for FsDisk {
     fn append(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.dir.join(name))?
-            .write_all(bytes)
+        if !self.files.contains_key(name) {
+            let file = open_rw(&self.dir.join(name), true)?;
+            self.files.insert(name.to_string(), file);
+            self.created.insert(name.to_string());
+        }
+        self.file(name)?.write_all(bytes)
     }
 
-    fn read_all(&self, name: &str) -> io::Result<Vec<u8>> {
-        fs::read(self.dir.join(name))
+    fn read_at(&self, name: &str, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+        let mut buf = vec![0; len];
+        self.file(name)?.read_exact_at(&mut buf, offset)?;
+        Ok(buf)
+    }
+
+    fn len(&self, name: &str) -> io::Result<u64> {
+        Ok(self.file(name)?.metadata()?.len())
     }
 
     fn sync(&mut self, name: &str) -> io::Result<()> {
-        File::open(self.dir.join(name))?.sync_all()
+        self.file(name)?.sync_all()?;
+        if self.created.contains(name) {
+            File::open(&self.dir)?.sync_all()?;
+            self.created.remove(name);
+        }
+        Ok(())
     }
 
     fn truncate(&mut self, name: &str, len: u64) -> io::Result<()> {
-        OpenOptions::new()
-            .write(true)
-            .open(self.dir.join(name))?
-            .set_len(len)
+        self.file(name)?.set_len(len)
     }
 
     fn list(&self) -> io::Result<Vec<String>> {
-        let mut names = Vec::new();
-        for entry in fs::read_dir(&self.dir)? {
-            let entry = entry?;
-            if entry.file_type()?.is_file() {
-                names.push(entry.file_name().to_string_lossy().into_owned());
-            }
-        }
-        names.sort();
-        Ok(names)
+        Ok(self.files.keys().cloned().collect())
     }
 }
 
@@ -60,20 +90,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn append_read_truncate_round_trip() {
+    fn read_at_len_truncate_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let mut disk = FsDisk::open(dir.path()).unwrap();
         disk.append("b.log", b"hello").unwrap();
         disk.append("b.log", b" world").unwrap();
         disk.append("a.log", b"x").unwrap();
         disk.sync("b.log").unwrap();
-        assert_eq!(disk.read_all("b.log").unwrap(), b"hello world");
+        assert_eq!(disk.len("b.log").unwrap(), 11);
+        assert_eq!(disk.read_at("b.log", 6, 5).unwrap(), b"world");
         disk.truncate("b.log", 5).unwrap();
-        assert_eq!(disk.read_all("b.log").unwrap(), b"hello");
+        disk.append("b.log", b"!").unwrap();
+        assert_eq!(disk.read_at("b.log", 0, 6).unwrap(), b"hello!");
         assert_eq!(disk.list().unwrap(), vec!["a.log", "b.log"]);
         assert_eq!(
-            disk.read_all("nope").unwrap_err().kind(),
+            disk.read_at("b.log", 4, 10).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+        assert_eq!(
+            disk.len("nope").unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
+    }
+
+    #[test]
+    fn synced_file_is_listed_after_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut disk = FsDisk::open(dir.path()).unwrap();
+        disk.append("00.log", b"data").unwrap();
+        disk.sync("00.log").unwrap();
+        drop(disk);
+        let disk = FsDisk::open(dir.path()).unwrap();
+        assert_eq!(disk.list().unwrap(), vec!["00.log"]);
+        assert_eq!(disk.read_at("00.log", 0, 4).unwrap(), b"data");
     }
 }
