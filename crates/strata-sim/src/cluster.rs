@@ -90,7 +90,7 @@ pub struct SimConfig {
     pub profile: Profile,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct Stats {
     pub crashes: u64,
     pub partitions: u64,
@@ -375,10 +375,11 @@ impl Simulation {
             }
             let node = &mut self.nodes[i];
             node.restart_at = node.restart_at.min(now);
-            match (node.raft.as_mut(), node.parked.as_mut()) {
-                (Some(raft), _) => raft.disk_mut().set_faults(DiskFaults::default()),
-                (_, Some(disk)) => disk.set_faults(DiskFaults::default()),
-                (None, None) => unreachable!("a node is either up or parked"),
+            if let Some(raft) = node.raft.as_mut() {
+                raft.disk_mut().set_faults(DiskFaults::default());
+            }
+            if let Some(disk) = node.parked.as_mut() {
+                disk.set_faults(DiskFaults::default());
             }
         }
     }
@@ -401,11 +402,13 @@ impl Simulation {
     fn restart_due(&mut self, now: u64) -> Result<(), String> {
         for i in 0..self.nodes.len() {
             let node = &mut self.nodes[i];
-            if node.parked.is_none() || node.restart_at > now {
+            if node.restart_at > now {
                 continue;
             }
+            let Some(disk) = node.parked.take() else {
+                continue;
+            };
             let id = node.id;
-            let disk = node.parked.take().expect("checked above");
             let raft = Raft::open(id, peers(id), disk, self.raft_config)
                 .map_err(|err| self.violation(now, "recovery", format!("node {id}: {err}")))?;
             let node = &mut self.nodes[i];

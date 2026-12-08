@@ -6,14 +6,14 @@ use strata_core::{Clock, Envelope, Network, NodeId, SplitMix64};
 
 use crate::SimClock;
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct NetworkFaults {
     pub drop_per_mille: u64,
     pub duplicate_per_mille: u64,
     pub spike_per_mille: u64,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default)]
 pub struct NetworkStats {
     pub dropped: u64,
     pub duplicated: u64,

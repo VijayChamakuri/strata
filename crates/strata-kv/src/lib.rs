@@ -4,7 +4,7 @@ use prost::Message;
 use strata_proto::v1::command::Op;
 use strata_proto::v1::{Command, CommandResult};
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Kv {
     data: BTreeMap<Vec<u8>, Vec<u8>>,
     sessions: BTreeMap<u64, (u64, CommandResult)>,

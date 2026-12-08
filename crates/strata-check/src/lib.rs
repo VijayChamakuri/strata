@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, HashSet};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Kind {
     Put(Vec<u8>),
     Get(Option<Vec<u8>>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Operation {
     pub client: u64,
     pub call: u64,
@@ -15,7 +15,7 @@ pub struct Operation {
     pub kind: Kind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     Ok,
     Violation { key: Vec<u8> },

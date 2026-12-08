@@ -3,7 +3,7 @@ use std::io;
 
 use strata_core::{Disk, SplitMix64};
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 struct SimFile {
     data: Vec<u8>,
     synced_len: usize,
@@ -16,7 +16,7 @@ pub struct DiskFaults {
     pub fsync_lie_per_mille: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct SimDisk {
     files: BTreeMap<String, SimFile>,
     rng: SplitMix64,
