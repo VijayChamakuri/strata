@@ -16,6 +16,10 @@ message Command {
     Put put = 3;
     CreateTopic create_topic = 4;
     Produce produce = 5;
+    JoinGroup join_group = 6;
+    Heartbeat heartbeat = 7;
+    LeaveGroup leave_group = 8;
+    CommitOffset commit_offset = 9;
   }
   uint64 now_ms = 10;
 }

@@ -7,10 +7,13 @@ use strata_kv::Kv;
 use strata_log::{FsyncPolicy, Log, LogConfig};
 use strata_proto::v1::command::Op;
 use strata_proto::v1::{
-    Command, CreateTopic, Fetch, MachineSnapshot, PartitionState, Produce, Reply, TopicRecord,
-    TopicState,
+    Command, CommitOffset, CreateTopic, Fetch, FetchOffset, JoinGroup, MachineSnapshot,
+    PartitionState, Produce, Reply, TopicPartition, TopicRecord, TopicState,
 };
 
+use crate::groups::Group;
+
+mod groups;
 #[cfg(test)]
 mod tests;
 
@@ -34,6 +37,7 @@ pub struct Machine<D: Disk> {
     config: BrokerConfig,
     kv: Kv,
     topics: BTreeMap<String, Topic<D>>,
+    groups: BTreeMap<String, Group>,
 }
 
 fn reject(error: &str) -> Reply {
@@ -65,6 +69,7 @@ impl<D: Disk> Machine<D> {
             config,
             kv: Kv::default(),
             topics: BTreeMap::new(),
+            groups: BTreeMap::new(),
         }
     }
 
@@ -74,6 +79,10 @@ impl<D: Disk> Machine<D> {
 
     pub fn apply(&mut self, index: u64, data: &[u8]) -> io::Result<Reply> {
         let command = Command::decode(data)?;
+        let now = command.now_ms;
+        for group in self.groups.values_mut() {
+            group.expire(now);
+        }
         match command.op {
             None => Ok(Reply::default()),
             Some(Op::Put(_)) => {
@@ -81,8 +90,94 @@ impl<D: Disk> Machine<D> {
                 Ok(Reply::default())
             }
             Some(Op::CreateTopic(create)) => self.create_topic(create),
-            Some(Op::Produce(produce)) => self.produce(index, command.now_ms, produce),
+            Some(Op::Produce(produce)) => self.produce(index, now, produce),
+            Some(Op::JoinGroup(join)) => Ok(self.join(join, now)),
+            Some(Op::Heartbeat(beat)) => {
+                Ok(self.member_op(&beat.group, &beat.member, |g, id| g.heartbeat(id, now)))
+            }
+            Some(Op::LeaveGroup(leave)) => {
+                Ok(self.member_op(&leave.group, &leave.member, Group::leave))
+            }
+            Some(Op::CommitOffset(commit)) => Ok(self.commit(commit)),
         }
+    }
+
+    fn group_reply(&self, group: &str, member: &str) -> Reply {
+        let group = &self.groups[group];
+        let partitions = |topic: &str| self.topics[topic].partitions.len() as u32;
+        Reply {
+            generation: group.generation,
+            assignment: group.assignment(member, &partitions),
+            ..Reply::default()
+        }
+    }
+
+    fn join(&mut self, join: JoinGroup, now: u64) -> Reply {
+        if join.topics.iter().any(|t| !self.topics.contains_key(t)) {
+            return reject("unknown topic");
+        }
+        let group = self.groups.entry(join.group.clone()).or_default();
+        group.join(
+            join.member.clone(),
+            join.topics,
+            join.session_timeout_ms,
+            now,
+        );
+        self.group_reply(&join.group, &join.member)
+    }
+
+    fn member_op(
+        &mut self,
+        group: &str,
+        member: &str,
+        op: impl FnOnce(&mut Group, &str) -> bool,
+    ) -> Reply {
+        if !self.groups.get_mut(group).is_some_and(|g| op(g, member)) {
+            return reject("unknown member");
+        }
+        self.group_reply(group, member)
+    }
+
+    fn commit(&mut self, commit: CommitOffset) -> Reply {
+        let Some(group) = self.groups.get(&commit.group) else {
+            return reject("unknown group");
+        };
+        if commit.generation != group.generation {
+            return reject("stale generation");
+        }
+        let partitions = |topic: &str| self.topics[topic].partitions.len() as u32;
+        let owned = TopicPartition {
+            topic: commit.topic.clone(),
+            partition: commit.partition,
+        };
+        if !group
+            .assignment(&commit.member, &partitions)
+            .contains(&owned)
+        {
+            return reject("not the partition owner");
+        }
+        let group = self.groups.get_mut(&commit.group).expect("checked above");
+        group
+            .offsets
+            .insert((commit.topic, commit.partition), commit.offset);
+        Reply::default()
+    }
+
+    pub fn fetch_offset(&self, fetch: &FetchOffset) -> Reply {
+        let offset = self.groups.get(&fetch.group).and_then(|g| {
+            g.offsets
+                .get(&(fetch.topic.clone(), fetch.partition))
+                .copied()
+        });
+        Reply {
+            found: offset.is_some(),
+            offset: offset.unwrap_or(0),
+            ..Reply::default()
+        }
+    }
+
+    pub fn generation(&self, group: &str) -> u64 {
+        self.groups.get(group).map_or(0, |g| g.generation)
     }
 
     fn open_partition(&self, topic: &str, partition: usize) -> io::Result<Log<D>> {
@@ -186,6 +281,11 @@ impl<D: Disk> Machine<D> {
                         .collect(),
                 })
                 .collect(),
+            groups: self
+                .groups
+                .iter()
+                .map(|(name, group)| group.state(name))
+                .collect(),
         }
     }
 
@@ -244,6 +344,7 @@ impl<D: Disk> Machine<D> {
             };
             self.topics.insert(topic.name, restored);
         }
+        self.groups = snapshot.groups.into_iter().map(Group::restore).collect();
         Ok(())
     }
 }

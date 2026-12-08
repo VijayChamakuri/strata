@@ -1,4 +1,4 @@
-use strata_proto::v1::Put;
+use strata_proto::v1::{Heartbeat, LeaveGroup, Put};
 use strata_sim::SimDisk;
 
 use super::*;
@@ -199,4 +199,153 @@ fn shipped_snapshot_carries_partition_data_to_an_empty_node() {
         .unwrap();
     assert_eq!(follower.state(), leader.state());
     assert_eq!(contents(&follower, "t", 1), contents(&leader, "t", 1));
+}
+
+fn join(member: &str, topics: &[&str], timeout: u64, now: u64) -> Vec<u8> {
+    let join = JoinGroup {
+        group: "g".to_string(),
+        member: member.to_string(),
+        topics: topics.iter().map(|t| t.to_string()).collect(),
+        session_timeout_ms: timeout,
+    };
+    command(Op::JoinGroup(join), now)
+}
+
+fn heartbeat(member: &str, now: u64) -> Vec<u8> {
+    let beat = Heartbeat {
+        group: "g".to_string(),
+        member: member.to_string(),
+    };
+    command(Op::Heartbeat(beat), now)
+}
+
+fn leave(member: &str) -> Vec<u8> {
+    let leave = LeaveGroup {
+        group: "g".to_string(),
+        member: member.to_string(),
+    };
+    command(Op::LeaveGroup(leave), 0)
+}
+
+fn commit(member: &str, generation: u64, partition: u32, offset: u64) -> Vec<u8> {
+    let commit = CommitOffset {
+        group: "g".to_string(),
+        generation,
+        member: member.to_string(),
+        topic: "t".to_string(),
+        partition,
+        offset,
+    };
+    command(Op::CommitOffset(commit), 0)
+}
+
+fn owned(reply: &Reply) -> Vec<(String, u32)> {
+    reply
+        .assignment
+        .iter()
+        .map(|a| (a.topic.clone(), a.partition))
+        .collect()
+}
+
+fn committed(machine: &Machine<SimDisk>, partition: u32) -> Option<u64> {
+    let fetch = FetchOffset {
+        group: "g".to_string(),
+        topic: "t".to_string(),
+        partition,
+    };
+    let reply = machine.fetch_offset(&fetch);
+    reply.found.then_some(reply.offset)
+}
+
+#[test]
+fn joins_bump_the_generation_and_assign_ranges_in_member_order() {
+    let mut machine = machine(&SimDisk::default());
+    let replies = apply_all(
+        &mut machine,
+        &[
+            create("t", 5, false),
+            create("u", 2, true),
+            join("b", &["t"], 1000, 0),
+            join("c", &["t", "u"], 1000, 0),
+            join("a", &["t"], 1000, 0),
+            join("a", &["t"], 1000, 0),
+            heartbeat("c", 0),
+            join("x", &["missing"], 1000, 0),
+        ],
+    );
+    let generations: Vec<u64> = replies[2..6].iter().map(|r| r.generation).collect();
+    assert_eq!(generations, [1, 2, 3, 3]);
+    let t = |p: u32| ("t".to_string(), p);
+    assert_eq!(owned(&replies[5]), [t(0), t(1)]);
+    assert_eq!(owned(&replies[6]), [t(4), ("u".into(), 0), ("u".into(), 1)]);
+    assert_eq!(replies[7].error, "unknown topic");
+}
+
+#[test]
+fn stale_generation_and_non_owner_commits_are_rejected() {
+    let mut machine = machine(&SimDisk::default());
+    let replies = apply_all(
+        &mut machine,
+        &[
+            create("t", 2, false),
+            join("a", &["t"], 1000, 0),
+            commit("a", 1, 1, 7),
+            join("b", &["t"], 1000, 0),
+            commit("a", 1, 0, 9),
+            commit("a", 2, 1, 9),
+            commit("b", 2, 1, 8),
+        ],
+    );
+    let errors: Vec<&str> = replies[2..].iter().map(|r| r.error.as_str()).collect();
+    assert_eq!(
+        errors,
+        ["", "", "stale generation", "not the partition owner", ""]
+    );
+    assert_eq!(
+        (committed(&machine, 0), committed(&machine, 1)),
+        (None, Some(8))
+    );
+}
+
+#[test]
+fn missed_heartbeats_expire_a_member_and_bump_the_generation() {
+    let mut machine = machine(&SimDisk::default());
+    let replies = apply_all(
+        &mut machine,
+        &[
+            create("t", 2, false),
+            join("a", &["t"], 100, 0),
+            join("b", &["t"], 1000, 0),
+            heartbeat("a", 100),
+            heartbeat("b", 201),
+            heartbeat("a", 202),
+            leave("b"),
+            leave("b"),
+        ],
+    );
+    assert_eq!(replies[3].generation, 2);
+    assert_eq!(replies[4].generation, 3);
+    assert_eq!(owned(&replies[4]), [("t".into(), 0), ("t".into(), 1)]);
+    assert_eq!(replies[5].error, "unknown member");
+    assert_eq!(machine.generation("g"), 4);
+    assert_eq!(replies[7].error, "unknown member");
+}
+
+#[test]
+fn group_state_survives_snapshot_and_restore() {
+    let disk = SimDisk::default();
+    let mut first = machine(&disk);
+    apply_all(
+        &mut first,
+        &[
+            create("t", 2, false),
+            join("a", &["t"], 100, 0),
+            commit("a", 1, 1, 4),
+        ],
+    );
+    let snapshot = first.snapshot().unwrap();
+    let mut restored = machine(&disk);
+    restored.restore(&snapshot).unwrap();
+    assert_eq!(restored.state(), snapshot);
+    assert_eq!(committed(&restored, 1), Some(4));
 }
