@@ -29,7 +29,7 @@ flowchart LR
     api --> obs
 ```
 
-Status: M0: workspace, seams and health RPC. No results yet.
+Status: M1: single-node durable log with crash recovery.
 
 ## Quickstart
 
@@ -37,9 +37,11 @@ Status: M0: workspace, seams and health RPC. No results yet.
 cargo test --workspace
 cargo run -p strata-server -- serve
 cargo run -p strata-server -- health 127.0.0.1:7101
+cargo run -p strata-server -- append 127.0.0.1:7101 hello
+cargo run -p strata-server -- read 127.0.0.1:7101 0 10
 ```
 
-`serve` reads `STRATA_NODE_ID` (default 1) and `STRATA_CLIENT_ADDR` (default 127.0.0.1:7101); see `.env.example`.
+`serve` reads `STRATA_NODE_ID` (default 1), `STRATA_CLIENT_ADDR` (default 127.0.0.1:7101), `STRATA_DATA_DIR` (default ./data/node-1) and `STRATA_FSYNC` (always or never, default always); see `.env.example`.
 
 ## Docs
 

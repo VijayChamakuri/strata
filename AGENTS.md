@@ -17,13 +17,15 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo run -p strata-server -- serve
 cargo run -p strata-server -- health 127.0.0.1:7101
+cargo run -p strata-server -- append 127.0.0.1:7101 hello
+cargo run -p strata-server -- read 127.0.0.1:7101 0 10
 ```
 
 The toolchain is pinned in `rust-toolchain.toml`. `protoc` is vendored; no system install is needed.
 
-## Determinism rules (strata-core, strata-sim)
+## Determinism rules (strata-core, strata-sim, strata-log)
 
-- No I/O, no tokio, no threads, no wall clock in `strata-core` or `strata-sim`.
+- No I/O, no tokio, no threads, no wall clock in these crates; all disk access goes through the `Disk` trait.
 - All randomness comes from `SplitMix64` seeded from one u64. No OS entropy.
 - Use `BTreeMap`/`BTreeSet` wherever iteration order matters; never iterate a `HashMap` to decide behaviour.
 - Time only moves when the harness advances `SimClock`.
@@ -46,4 +48,4 @@ The toolchain is pinned in `rust-toolchain.toml`. `protoc` is vendored; no syste
 
 ## Current state
 
-M0 foundation merged; no measurements yet.
+M1 merged: single-node durable log, crash recovery, gRPC append/read. Mac dev-check benchmarks in results/m1/.
