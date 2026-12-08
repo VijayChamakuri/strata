@@ -20,8 +20,10 @@ fn read_all(log: &Log<SimDisk>) -> Vec<(u64, Vec<u8>)> {
 }
 
 fn frame(payload: &[u8]) -> Vec<u8> {
-    let mut frame = (payload.len() as u32).to_le_bytes().to_vec();
-    frame.extend_from_slice(&crc32c::crc32c(payload).to_le_bytes());
+    let len = (payload.len() as u32).to_le_bytes();
+    let crc = crc32c::crc32c_append(crc32c::crc32c(&len), payload);
+    let mut frame = len.to_vec();
+    frame.extend_from_slice(&crc.to_le_bytes());
     frame.extend_from_slice(payload);
     frame
 }
@@ -110,6 +112,22 @@ fn torn_tail_of_last_segment_is_truncated() {
         );
         assert_eq!(log.append(b"next").unwrap(), 10);
         assert_eq!(log.read(10, 1).unwrap(), vec![(10, b"next".to_vec())]);
+    }
+}
+
+#[test]
+fn zero_filled_tail_is_truncated() {
+    for zeros in [8, 13, 4096] {
+        let mut disk = log_with(10, FsyncPolicy::Always).into_disk();
+        let last = disk.list().unwrap().pop().unwrap();
+        disk.append(&last, &vec![0; zeros]).unwrap();
+        let mut log = Log::open(disk, config(FsyncPolicy::Always)).unwrap();
+        assert_eq!(
+            read_all(&log),
+            (0..10).map(|i| (i, value(i))).collect::<Vec<_>>(),
+            "{zeros} zero bytes"
+        );
+        assert_eq!(log.append(b"next").unwrap(), 10);
     }
 }
 

@@ -80,6 +80,10 @@ enum Frame {
     Bad { torn_tail: bool },
 }
 
+fn frame_crc(len: u32, payload: &[u8]) -> u32 {
+    crc32c::crc32c_append(crc32c::crc32c(&len.to_le_bytes()), payload)
+}
+
 fn parse_frame(data: &[u8], position: usize) -> Frame {
     let rest = &data[position..];
     let Some(header) = rest.get(..HEADER_BYTES as usize) else {
@@ -90,9 +94,9 @@ fn parse_frame(data: &[u8], position: usize) -> Frame {
     let end = HEADER_BYTES as usize + len as usize;
     match rest.get(HEADER_BYTES as usize..end) {
         None => Frame::Bad { torn_tail: true },
-        Some(payload) if crc32c::crc32c(payload) == crc => Frame::Valid(len),
+        Some(payload) if frame_crc(len, payload) == crc => Frame::Valid(len),
         Some(_) => Frame::Bad {
-            torn_tail: end == rest.len(),
+            torn_tail: end == rest.len() || rest.iter().all(|&byte| byte == 0),
         },
     }
 }
@@ -179,7 +183,7 @@ impl<D: Disk> Log<D> {
         }
         let mut frame = Vec::with_capacity(frame_bytes as usize);
         frame.extend_from_slice(&len.to_le_bytes());
-        frame.extend_from_slice(&crc32c::crc32c(payload).to_le_bytes());
+        frame.extend_from_slice(&frame_crc(len, payload).to_le_bytes());
         frame.extend_from_slice(payload);
         let segment = self.segments.len() - 1;
         let active = &mut self.segments[segment];
