@@ -74,6 +74,13 @@ impl Disk for SimDisk {
         Ok(())
     }
 
+    fn remove(&mut self, name: &str) -> io::Result<()> {
+        self.files
+            .remove(name)
+            .map(|_| ())
+            .ok_or_else(|| not_found(name))
+    }
+
     fn list(&self) -> io::Result<Vec<String>> {
         Ok(self.files.keys().cloned().collect())
     }
@@ -126,6 +133,9 @@ mod tests {
         disk.sync("kept").unwrap();
         disk.append("kept", b" volatile").unwrap();
         disk.append("lost", b"never synced").unwrap();
+        disk.append("removed", b"gone").unwrap();
+        disk.sync("removed").unwrap();
+        disk.remove("removed").unwrap();
         disk.crash();
         assert_eq!(disk.list().unwrap(), vec!["kept"]);
         assert_eq!(contents(&disk, "kept"), b"durable");

@@ -173,3 +173,41 @@ fn fsync_policy_parses() {
     assert_eq!("never".parse(), Ok(FsyncPolicy::Never));
     assert!("sometimes".parse::<FsyncPolicy>().is_err());
 }
+
+#[test]
+fn truncate_after_removes_the_tail_across_segments() {
+    for cut in [0, 1, 7, 13, 19] {
+        let mut log = log_with(20, FsyncPolicy::Always);
+        log.truncate_after(cut).unwrap();
+        let kept: Vec<_> = (0..cut).map(|i| (i, value(i))).collect();
+        assert_eq!(read_all(&log), kept, "cut at {cut}");
+        assert_eq!(log.append(b"next").unwrap(), cut);
+        let log = Log::open(log.into_disk(), config(FsyncPolicy::Always)).unwrap();
+        assert_eq!(log.read(0, cut as usize).unwrap(), kept);
+        assert_eq!(log.read(cut, 1).unwrap(), vec![(cut, b"next".to_vec())]);
+    }
+}
+
+#[test]
+fn truncate_after_past_the_end_is_a_no_op() {
+    let mut log = log_with(5, FsyncPolicy::Always);
+    log.truncate_after(5).unwrap();
+    log.truncate_after(u64::MAX).unwrap();
+    assert_eq!(read_all(&log).len(), 5);
+}
+
+#[test]
+fn truncate_after_survives_a_crash() {
+    for cut in [0, 6, 11] {
+        let mut log = log_with(20, FsyncPolicy::Always);
+        log.truncate_after(cut).unwrap();
+        let mut disk = log.into_disk();
+        disk.crash();
+        let mut log = Log::open(disk, config(FsyncPolicy::Always)).unwrap();
+        assert_eq!(
+            read_all(&log),
+            (0..cut).map(|i| (i, value(i))).collect::<Vec<_>>()
+        );
+        assert_eq!(log.append(b"next").unwrap(), cut);
+    }
+}

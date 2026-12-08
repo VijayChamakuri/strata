@@ -12,6 +12,7 @@ pub trait Disk {
     fn len(&self, name: &str) -> io::Result<u64>;
     fn sync(&mut self, name: &str) -> io::Result<()>;
     fn truncate(&mut self, name: &str, len: u64) -> io::Result<()>;
+    fn remove(&mut self, name: &str) -> io::Result<()>;
     fn list(&self) -> io::Result<Vec<String>>;
 }
 

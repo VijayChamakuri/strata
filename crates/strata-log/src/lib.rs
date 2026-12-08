@@ -203,6 +203,27 @@ impl<D: Disk> Log<D> {
         Ok(offset)
     }
 
+    pub fn truncate_after(&mut self, offset: u64) -> io::Result<()> {
+        let Some(&entry) = usize::try_from(offset)
+            .ok()
+            .and_then(|offset| self.index.get(offset))
+        else {
+            return Ok(());
+        };
+        self.failed = true;
+        while self.segments.len() > entry.segment + 1 {
+            let segment = self.segments.pop().unwrap();
+            self.disk.remove(&segment.name)?;
+        }
+        let active = &mut self.segments[entry.segment];
+        self.disk.truncate(&active.name, entry.position)?;
+        self.disk.sync(&active.name)?;
+        active.size = entry.position;
+        self.index.truncate(offset as usize);
+        self.failed = false;
+        Ok(())
+    }
+
     pub fn read(&self, from: u64, max: usize) -> io::Result<Vec<(u64, Vec<u8>)>> {
         let start = usize::try_from(from)
             .unwrap_or(usize::MAX)
