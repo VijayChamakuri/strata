@@ -20,6 +20,13 @@ const STATE_FRAME_BYTES: usize = 20;
 const SNAPSHOT_PREFIX: &str = "snapshot-";
 const RECORD_HEADER: usize = 9;
 
+pub const INJECTED: &[&str] = &[
+    #[cfg(feature = "injected-commit-without-majority")]
+    "injected-commit-without-majority",
+    #[cfg(feature = "injected-read-without-quorum")]
+    "injected-read-without-quorum",
+];
+
 #[derive(Debug, Clone, Copy)]
 pub struct RaftConfig {
     pub seed: u64,

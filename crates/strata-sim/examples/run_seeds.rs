@@ -108,6 +108,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         first_leader.get(index).copied()
     };
 
+    let injected = [strata_raft::INJECTED, strata_broker::INJECTED].concat();
     let report = json!({
         "command": command,
         "git_sha": sha,
@@ -115,6 +116,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         "os": env::consts::OS,
         "arch": env::consts::ARCH,
         "cpu": cpu(),
+        "injected": injected,
         "profile": profile.name(),
         "seed_from": from,
         "seed_count": count,

@@ -19,6 +19,11 @@ mod groups;
 #[cfg(test)]
 mod tests;
 
+pub const INJECTED: &[&str] = &[
+    #[cfg(feature = "injected-commit-stale-generation")]
+    "injected-commit-stale-generation",
+];
+
 #[derive(Debug, Clone, Copy)]
 pub struct BrokerConfig {
     pub log: LogConfig,
@@ -154,15 +159,16 @@ impl<D: Disk> Machine<D> {
         let Some(group) = self.groups.get(&commit.group) else {
             return reject("unknown group");
         };
-        if commit.generation != group.generation {
-            return reject("stale generation");
-        }
         let partitions = |topic: &str| self.topics[topic].partitions.len() as u32;
         let owned = TopicPartition {
             topic: commit.topic.clone(),
             partition: commit.partition,
         };
-        if !group
+        if commit.generation != group.generation {
+            if !cfg!(feature = "injected-commit-stale-generation") {
+                return reject("stale generation");
+            }
+        } else if !group
             .assignment(&commit.member, &partitions)
             .contains(&owned)
         {
