@@ -9,6 +9,7 @@ injected-commit-without-majority = []
 
 [dependencies]
 crc32c.workspace = true
+prost.workspace = true
 strata-core.workspace = true
 strata-log.workspace = true
 strata-proto.workspace = true

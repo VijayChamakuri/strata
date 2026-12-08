@@ -28,6 +28,7 @@ fn append(
         .map(|&(term, data)| Entry {
             term,
             data: data.as_bytes().to_vec(),
+            config: false,
         })
         .collect();
     message(
@@ -39,6 +40,7 @@ fn append(
             prev_log_term: prev.1,
             entries,
             leader_commit: commit,
+            read_round: 0,
         }),
     )
 }
@@ -73,6 +75,7 @@ fn append_response(term: u64, success: bool, match_index: u64) -> Message {
         term,
         success,
         match_index,
+        read_round: 0,
     })
 }
 
@@ -221,4 +224,107 @@ fn node_id_zero_is_rejected() {
         .err()
         .unwrap();
     assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+}
+
+fn elected_leader() -> Raft<SimDisk> {
+    let mut node = open(1, SimDisk::default());
+    node.step(0, Input::Tick).unwrap();
+    let deadline = node.election_deadline;
+    node.step(deadline, Input::Tick).unwrap();
+    node.step(deadline, message(2, vote_response(1, true)))
+        .unwrap();
+    assert!(node.is_leader());
+    node
+}
+
+#[test]
+fn snapshot_is_written_and_reloaded() {
+    let mut node = open(1, SimDisk::default());
+    node.step(0, append(1, 2, (0, 0), &[(1, "a"), (1, "b"), (1, "c")], 3))
+        .unwrap();
+    node.step(
+        1,
+        Input::Snapshot {
+            index: 2,
+            data: b"state@2".to_vec(),
+        },
+    )
+    .unwrap();
+    assert_eq!((node.snapshot_index(), node.log_terms()), (2, &[1][..]));
+    let mut disk = node.into_disk();
+    disk.crash();
+    let mut node = open(1, disk);
+    assert_eq!(node.commit_index(), 2);
+    assert_eq!(
+        node.step(0, Input::Tick).unwrap(),
+        vec![Output::Restore {
+            index: 2,
+            data: b"state@2".to_vec()
+        }]
+    );
+    assert_eq!(
+        node.step(1, append(1, 2, (3, 1), &[], 3)).unwrap(),
+        vec![sent(2, append_response(1, true, 3)), apply(3, "c")]
+    );
+}
+
+#[test]
+fn lagging_follower_receives_install_snapshot() {
+    let mut leader = elected_leader();
+    let now = leader.election_deadline;
+    for value in ["a", "b", "c"] {
+        leader.step(now, Input::Propose(value.into())).unwrap();
+    }
+    leader
+        .step(now, message(2, append_response(1, true, 4)))
+        .unwrap();
+    leader
+        .step(
+            now,
+            Input::Snapshot {
+                index: 4,
+                data: b"state@4".to_vec(),
+            },
+        )
+        .unwrap();
+    let outputs = leader
+        .step(now, message(3, append_response(1, false, 0)))
+        .unwrap();
+    let [
+        Output::Send {
+            to: 3,
+            message:
+                RaftMessage {
+                    message: Some(Message::InstallSnapshot(install)),
+                },
+        },
+    ] = &outputs[..]
+    else {
+        panic!("expected InstallSnapshot to node 3, got {outputs:?}");
+    };
+    assert_eq!((install.last_index, install.last_term), (4, 1));
+
+    let mut follower = open(3, SimDisk::default());
+    follower
+        .step(now, append(1, 1, (0, 0), &[(1, "stale")], 0))
+        .unwrap();
+    let outputs = follower
+        .step(now, message(1, Message::InstallSnapshot(install.clone())))
+        .unwrap();
+    assert_eq!(
+        outputs,
+        vec![
+            Output::Restore {
+                index: 4,
+                data: b"state@4".to_vec()
+            },
+            sent(1, append_response(1, true, 4)),
+        ]
+    );
+    assert_eq!(
+        (follower.snapshot_index(), follower.log_terms()),
+        (4, &[][..])
+    );
+    let reopened = open(3, follower.into_disk());
+    assert_eq!((reopened.snapshot_index(), reopened.commit_index()), (4, 4));
 }
