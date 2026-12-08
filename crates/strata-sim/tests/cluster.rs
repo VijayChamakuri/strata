@@ -1,6 +1,11 @@
 use strata_sim::{Profile, SimConfig, Simulation};
 
-const PROFILES: [Profile; 3] = [Profile::Delay, Profile::Faults, Profile::FsyncLies];
+const PROFILES: [Profile; 4] = [
+    Profile::Delay,
+    Profile::Faults,
+    Profile::FsyncLies,
+    Profile::Membership,
+];
 
 fn config(profile: Profile) -> SimConfig {
     SimConfig {
@@ -37,15 +42,60 @@ fn profile_names_round_trip() {
     assert!("chaos".parse::<Profile>().is_err());
 }
 
-#[test]
-fn two_hundred_fault_seeds_have_no_violations() {
+fn two_hundred_seeds_have_no_violations(profile: Profile) {
     let config = SimConfig {
         millis: 10_000,
-        profile: Profile::Faults,
+        profile,
     };
     for seed in 0..200 {
         let report = Simulation::new(seed, config).run();
         assert_eq!(report.violation, None);
         assert!(report.stats.completed > 0);
     }
+}
+
+#[test]
+fn two_hundred_fault_seeds_have_no_violations() {
+    two_hundred_seeds_have_no_violations(Profile::Faults);
+}
+
+#[test]
+fn two_hundred_membership_seeds_have_no_violations() {
+    two_hundred_seeds_have_no_violations(Profile::Membership);
+}
+
+#[test]
+fn history_uses_strictly_increasing_event_sequence_stamps() {
+    let report = Simulation::new(3, config(Profile::Faults)).run();
+    let mut stamps: Vec<u64> = report
+        .history
+        .iter()
+        .flat_map(|op| std::iter::once(op.call).chain(op.ret))
+        .collect();
+    assert!(
+        report
+            .history
+            .iter()
+            .all(|op| op.ret.is_none_or(|ret| ret > op.call))
+    );
+    let count = stamps.len();
+    stamps.sort_unstable();
+    stamps.dedup();
+    assert_eq!(stamps.len(), count);
+}
+
+#[test]
+fn client_retries_are_deduplicated_by_the_kv() {
+    let config = SimConfig {
+        millis: 10_000,
+        profile: Profile::Faults,
+    };
+    let suppressed: u64 = (0..50)
+        .map(|seed| {
+            let report = Simulation::new(seed, config).run();
+            assert_eq!(report.violation, None);
+            report.stats.duplicates_suppressed
+        })
+        .sum();
+    assert!(suppressed > 0);
 }

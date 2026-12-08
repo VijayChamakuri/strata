@@ -32,5 +32,5 @@ tonic = "0.14.9"
 tonic-prost = "0.14.9"
 tonic-prost-build = "0.14.9"
 protoc-bin-vendored = "3.3.0"
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net"] }
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
 tempfile = "3.27.0"

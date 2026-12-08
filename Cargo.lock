@@ -820,6 +820,7 @@ name = "strata-raft"
 version = "0.0.0"
 dependencies = [
  "crc32c",
+ "prost",
  "strata-core",
  "strata-log",
  "strata-proto",
@@ -830,9 +831,14 @@ dependencies = [
 name = "strata-server"
 version = "0.0.0"
 dependencies = [
+ "prost",
+ "serde_json",
+ "strata-check",
  "strata-core",
+ "strata-kv",
  "strata-log",
  "strata-proto",
+ "strata-raft",
  "tempfile",
  "tokio",
  "tonic",

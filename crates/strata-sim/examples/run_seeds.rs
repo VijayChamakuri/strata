@@ -16,6 +16,27 @@ fn git(args: &[&str]) -> Result<String, Box<dyn Error>> {
     Ok(String::from_utf8(output.stdout)?.trim().to_string())
 }
 
+fn cpu() -> String {
+    Command::new("sysctl")
+        .args(["-n", "machdep.cpu.brand_string"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|name| name.trim().to_string())
+        .or_else(|| {
+            fs::read_to_string("/proc/cpuinfo")
+                .ok()?
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix("model name")
+                        .and_then(|rest| rest.split(':').nth(1))
+                        .map(|name| name.trim().to_string())
+                })
+        })
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let command: Vec<String> = env::args().collect();
     let (mut profile, mut from, mut count, mut millis, mut out) = (None, None, None, None, None);
@@ -35,7 +56,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (Some(profile), Some(from), Some(count), Some(millis), Some(out)) =
         (profile, from, count, millis, out)
     else {
-        return Err("usage: run_seeds --profile delay|faults|fsync-lies --from N --count N --millis N --out PATH".into());
+        return Err("usage: run_seeds --profile delay|faults|fsync-lies|membership --from N --count N --millis N --out PATH".into());
     };
     let sha = git(&["rev-parse", "HEAD"])?;
     let dirty = !git(&["status", "--porcelain"])?.is_empty();
@@ -54,6 +75,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         totals.duplicated += stats.duplicated;
         totals.completed += stats.completed;
         totals.indeterminate += stats.indeterminate;
+        totals.failed += stats.failed;
+        totals.duplicates_suppressed += stats.duplicates_suppressed;
+        totals.snapshots += stats.snapshots;
+        totals.install_snapshots += stats.install_snapshots;
+        totals.membership_changes += stats.membership_changes;
         match report.linearizability {
             Some(Outcome::Ok) => checked_ok += 1,
             Some(Outcome::Violation { .. }) => checked_violation += 1,
@@ -78,6 +104,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         "git_dirty": dirty,
         "os": env::consts::OS,
         "arch": env::consts::ARCH,
+        "cpu": cpu(),
         "profile": profile.name(),
         "seed_from": from,
         "seed_count": count,
@@ -89,6 +116,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         "messages_duplicated": totals.duplicated,
         "ops_completed": totals.completed,
         "ops_indeterminate": totals.indeterminate,
+        "ops_failed": totals.failed,
+        "duplicates_suppressed": totals.duplicates_suppressed,
+        "snapshots": totals.snapshots,
+        "install_snapshots_sent": totals.install_snapshots,
+        "membership_changes": totals.membership_changes,
         "checker": {
             "ok": checked_ok,
             "violation": checked_violation,

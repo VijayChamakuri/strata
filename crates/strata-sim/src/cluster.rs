@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::str::FromStr;
 
@@ -7,12 +7,13 @@ use strata_check::{Kind, Operation, Outcome};
 use strata_core::{Network, NodeId, SplitMix64};
 use strata_kv::Kv;
 use strata_proto::v1::command::Op;
-use strata_proto::v1::{Command, Get, Put, RaftMessage};
+use strata_proto::v1::raft_message::Message as RaftMessageKind;
+use strata_proto::v1::{Command, Member, Membership, Put, RaftMessage};
 use strata_raft::{Input, Output, Raft, RaftConfig};
 
 use crate::{DiskFaults, NetworkFaults, SimClock, SimDisk, SimEndpoint, SimNetwork};
 
-const NODES: [NodeId; 3] = [1, 2, 3];
+const INITIAL_VOTERS: [NodeId; 3] = [1, 2, 3];
 const CLIENTS: u64 = 3;
 const KEYS: [&[u8]; 3] = [b"a", b"b", b"c"];
 const MAX_DELAY_MS: u64 = 30;
@@ -30,12 +31,16 @@ const CRASH: u8 = 8;
 const RESTART: u8 = 9;
 const PARTITION: u8 = 10;
 const HEAL: u8 = 11;
+const RETRY: u8 = 12;
+const RESTORE: u8 = 13;
+const MEMBERSHIP: u8 = 14;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
     Delay,
     Faults,
     FsyncLies,
+    Membership,
 }
 
 impl Profile {
@@ -44,13 +49,18 @@ impl Profile {
             Self::Delay => "delay",
             Self::Faults => "faults",
             Self::FsyncLies => "fsync-lies",
+            Self::Membership => "membership",
         }
+    }
+
+    fn slots(self) -> u64 {
+        if self == Self::Membership { 5 } else { 3 }
     }
 
     fn network_faults(self) -> NetworkFaults {
         match self {
             Self::Delay => NetworkFaults::default(),
-            Self::Faults | Self::FsyncLies => NetworkFaults {
+            Self::Faults | Self::FsyncLies | Self::Membership => NetworkFaults {
                 drop_per_mille: 20,
                 duplicate_per_mille: 20,
                 spike_per_mille: 10,
@@ -61,7 +71,7 @@ impl Profile {
     fn disk_faults(self) -> DiskFaults {
         match self {
             Self::Delay => DiskFaults::default(),
-            Self::Faults => DiskFaults {
+            Self::Faults | Self::Membership => DiskFaults {
                 torn_writes: true,
                 fsync_lie_per_mille: 0,
             },
@@ -77,10 +87,12 @@ impl FromStr for Profile {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        [Self::Delay, Self::Faults, Self::FsyncLies]
+        [Self::Delay, Self::Faults, Self::FsyncLies, Self::Membership]
             .into_iter()
             .find(|profile| profile.name() == s)
-            .ok_or_else(|| format!("profile must be delay, faults or fsync-lies, got {s:?}"))
+            .ok_or_else(|| {
+                format!("profile must be delay, faults, fsync-lies or membership, got {s:?}")
+            })
     }
 }
 
@@ -98,10 +110,16 @@ pub struct Stats {
     pub duplicated: u64,
     pub completed: u64,
     pub indeterminate: u64,
+    pub failed: u64,
+    pub duplicates_suppressed: u64,
+    pub snapshots: u64,
+    pub install_snapshots: u64,
+    pub membership_changes: u64,
 }
 
 pub struct Report {
     pub trace: Vec<u8>,
+    pub history: Vec<Operation>,
     pub first_leader_ms: Option<u64>,
     pub stats: Stats,
     pub linearizability: Option<Outcome>,
@@ -116,15 +134,26 @@ struct Node {
     restart_at: u64,
     crash_by: Option<u64>,
     kv: Kv,
-    applied: Vec<Vec<u8>>,
+    applied: u64,
+}
+
+enum Request {
+    Put(Vec<u8>),
+    Get {
+        key: Vec<u8>,
+        read: u64,
+        ready: Option<u64>,
+    },
 }
 
 struct Pending {
     op_id: u64,
-    history: usize,
-    command: Vec<u8>,
+    operation: Option<Operation>,
+    history: Option<usize>,
+    request: Request,
     accepted_by: Option<usize>,
     deadline: u64,
+    retries: u64,
 }
 
 struct Client {
@@ -148,8 +177,15 @@ pub struct Simulation {
     trace: Vec<u8>,
     leaders: BTreeMap<u64, NodeId>,
     committed: Vec<u64>,
+    committed_configs: BTreeMap<u64, Membership>,
+    max_commit: u64,
     canonical: Vec<Vec<u8>>,
+    reference: Kv,
+    states: Vec<Vec<u8>>,
     history: Vec<Operation>,
+    seen_ops: BTreeSet<(u64, u64)>,
+    seq: u64,
+    next_read: u64,
     first_leader_ms: Option<u64>,
     stats: Stats,
     changed: bool,
@@ -163,25 +199,25 @@ impl Simulation {
         network.set_faults(config.profile.network_faults());
         let raft_config = RaftConfig {
             seed: master.next_u64(),
+            snapshot_every: 20 + master.next_u64() % 50,
             ..RaftConfig::default()
         };
         let mut rng = SplitMix64::new(master.next_u64());
-        let nodes = NODES
-            .iter()
-            .map(|&id| {
+        let nodes = (1..=config.profile.slots())
+            .map(|id| {
                 let disk = SimDisk::with_faults(master.next_u64(), config.profile.disk_faults());
                 Node {
                     id,
                     endpoint: network.endpoint(id),
                     raft: Some(
-                        Raft::open(id, peers(id), disk, raft_config)
+                        Raft::open(id, initial_voters(id), disk, raft_config)
                             .expect("open an empty SimDisk"),
                     ),
                     parked: None,
                     restart_at: 0,
                     crash_by: None,
                     kv: Kv::default(),
-                    applied: Vec::new(),
+                    applied: 0,
                 }
             })
             .collect();
@@ -189,7 +225,7 @@ impl Simulation {
             .map(|id| Client {
                 id,
                 op_id: 0,
-                leader: rng.below(NODES.len() as u64) as usize,
+                leader: rng.below(INITIAL_VOTERS.len() as u64) as usize,
                 next_at: rng.below(100),
                 pending: None,
             })
@@ -207,8 +243,15 @@ impl Simulation {
             trace: Vec::new(),
             leaders: BTreeMap::new(),
             committed: Vec::new(),
+            committed_configs: BTreeMap::new(),
+            max_commit: 0,
             canonical: Vec::new(),
+            reference: Kv::default(),
+            states: Vec::new(),
             history: Vec::new(),
+            seen_ops: BTreeSet::new(),
+            seq: 0,
+            next_read: 0,
             first_leader_ms: None,
             stats: Stats::default(),
             changed: false,
@@ -233,6 +276,7 @@ impl Simulation {
         self.stats.duplicated = network.duplicated;
         Report {
             trace: self.trace,
+            history: self.history,
             first_leader_ms: self.first_leader_ms,
             stats: self.stats,
             linearizability,
@@ -246,7 +290,7 @@ impl Simulation {
             self.changed = false;
             if self.config.profile != Profile::Delay {
                 if now < settle_at {
-                    self.inject_faults(now);
+                    self.inject_faults(now)?;
                 } else if now == settle_at {
                     self.settle(now);
                 }
@@ -284,8 +328,12 @@ impl Simulation {
             self.clock.advance(1);
         }
         for client in &mut self.clients {
-            if client.pending.take().is_some() {
-                self.stats.indeterminate += 1;
+            match client.pending.take() {
+                Some(Pending {
+                    history: Some(_), ..
+                }) => self.stats.indeterminate += 1,
+                Some(_) => self.stats.failed += 1,
+                None => {}
             }
         }
         self.check_liveness()
@@ -300,6 +348,7 @@ impl Simulation {
     }
 
     fn record(&mut self, now: u64, node: NodeId, kind: u8, parts: &[&[u8]]) {
+        self.seq += 1;
         let len: usize = parts.iter().map(|part| part.len()).sum();
         self.trace.extend_from_slice(&now.to_le_bytes());
         self.trace.extend_from_slice(&node.to_le_bytes());
@@ -310,19 +359,17 @@ impl Simulation {
         }
     }
 
-    fn inject_faults(&mut self, now: u64) {
+    fn inject_faults(&mut self, now: u64) -> Result<(), String> {
+        let slots = self.nodes.len() as u64;
         match self.partition_until {
             Some(until) if now >= until => self.heal(now),
             None if self.rng.below(1500) == 0 => {
-                let isolated = self.rng.below(4);
-                let groups: Vec<Vec<NodeId>> = if isolated == 3 {
-                    NODES.iter().map(|&id| vec![id]).collect()
+                let isolated = self.rng.below(slots + 1);
+                let groups: Vec<Vec<NodeId>> = if isolated == slots {
+                    (1..=slots).map(|id| vec![id]).collect()
                 } else {
-                    let alone = NODES[isolated as usize];
-                    vec![
-                        vec![alone],
-                        NODES.into_iter().filter(|&id| id != alone).collect(),
-                    ]
+                    let alone = isolated + 1;
+                    vec![vec![alone], (1..=slots).filter(|&id| id != alone).collect()]
                 };
                 let groups: Vec<&[NodeId]> = groups.iter().map(Vec::as_slice).collect();
                 self.network.partition(&groups);
@@ -337,7 +384,7 @@ impl Simulation {
             .iter()
             .all(|node| node.raft.is_some() && node.crash_by.is_none());
         if quiet && self.rng.below(1500) == 0 {
-            let i = self.rng.below(NODES.len() as u64) as usize;
+            let i = self.rng.below(slots) as usize;
             if self.rng.below(2) == 0 {
                 self.crash(now, i);
             } else {
@@ -356,6 +403,69 @@ impl Simulation {
                 self.crash(now, i);
             }
         }
+        if self.config.profile == Profile::Membership && self.rng.below(1000) == 0 {
+            self.change_membership(now)?;
+        }
+        Ok(())
+    }
+
+    fn change_membership(&mut self, now: u64) -> Result<(), String> {
+        let Some(l) = self.current_leader() else {
+            return Ok(());
+        };
+        let leader = self.nodes[l].raft.as_ref().expect("leaders are up");
+        let current: BTreeSet<NodeId> = leader
+            .committed_membership()
+            .1
+            .voters
+            .iter()
+            .map(|m| m.id)
+            .collect();
+        let before = leader.membership().clone();
+        let spares: Vec<NodeId> = (1..=self.nodes.len() as u64)
+            .filter(|id| !current.contains(id))
+            .collect();
+        let mut voters = current.clone();
+        if self.rng.below(2) == 0 && !spares.is_empty() {
+            voters.insert(spares[self.rng.below(spares.len() as u64) as usize]);
+        }
+        if self.rng.below(2) == 0 {
+            let victim = if self.rng.below(3) == 0 {
+                self.nodes[l].id
+            } else {
+                *current
+                    .iter()
+                    .nth(self.rng.below(current.len() as u64) as usize)
+                    .expect("index is below the length")
+            };
+            voters.remove(&victim);
+        }
+        if voters == current || !(3..=5).contains(&voters.len()) {
+            return Ok(());
+        }
+        let ids: Vec<NodeId> = voters.into_iter().collect();
+        let id = self.nodes[l].id;
+        let encoded: Vec<u8> = ids.iter().flat_map(|id| id.to_le_bytes()).collect();
+        self.record(now, id, MEMBERSHIP, &[&encoded]);
+        self.step(now, l, Input::ChangeMembership(members_of(&ids)))?;
+        if self.nodes[l]
+            .raft
+            .as_ref()
+            .is_some_and(|raft| *raft.membership() != before)
+        {
+            self.stats.membership_changes += 1;
+        }
+        Ok(())
+    }
+
+    fn current_leader(&self) -> Option<usize> {
+        (0..self.nodes.len())
+            .filter_map(|i| {
+                let raft = self.nodes[i].raft.as_ref()?;
+                raft.is_leader().then_some((raft.term(), i))
+            })
+            .max()
+            .map(|(_, i)| i)
     }
 
     fn heal(&mut self, now: u64) {
@@ -409,12 +519,12 @@ impl Simulation {
                 continue;
             };
             let id = node.id;
-            let raft = Raft::open(id, peers(id), disk, self.raft_config)
+            let raft = Raft::open(id, initial_voters(id), disk, self.raft_config)
                 .map_err(|err| self.violation(now, "recovery", format!("node {id}: {err}")))?;
             let node = &mut self.nodes[i];
             node.raft = Some(raft);
             node.kv = Kv::default();
-            node.applied.clear();
+            node.applied = 0;
             self.network.set_down(id, false);
             self.changed = true;
             self.record(now, id, RESTART, &[]);
@@ -433,74 +543,133 @@ impl Simulation {
         let client = &mut self.clients[c];
         let pending = client.pending.as_ref().expect("started above");
         if now >= pending.deadline {
-            client.pending = None;
-            client.next_at = now + self.rng.below(20);
-            self.stats.indeterminate += 1;
-            let id = client.id;
-            self.record(now, id, TIMEOUT, &[]);
+            client.leader = (client.leader + 1) % self.nodes.len();
+            self.retry_or_give_up(now, c);
             return Ok(());
         }
-        if pending.accepted_by.is_some() {
+        if let Some(i) = pending.accepted_by {
+            if let Request::Get {
+                key,
+                ready: Some(index),
+                ..
+            } = &pending.request
+                && self.nodes[i].raft.is_some()
+                && self.nodes[i].applied >= *index
+            {
+                let value = self.nodes[i].kv.get(key).cloned();
+                self.complete(now, c, Some(value));
+            }
             return Ok(());
         }
         let target = client.leader;
         if self.nodes[target].raft.is_none() {
-            client.leader = (target + 1) % NODES.len();
+            client.leader = (target + 1) % self.nodes.len();
             return Ok(());
         }
-        let command = pending.command.clone();
-        client.pending.as_mut().expect("checked above").accepted_by = Some(target);
-        let Some(hint) = self.step(now, target, Input::Propose(command))? else {
+        let pending = client.pending.as_mut().expect("started above");
+        pending.accepted_by = Some(target);
+        let input = match &mut pending.request {
+            Request::Put(command) => Input::Propose(command.clone()),
+            Request::Get { read, ready, .. } => {
+                self.next_read += 1;
+                *read = self.next_read;
+                *ready = None;
+                Input::Read(*read)
+            }
+        };
+        let first_attempt = pending.operation.take().map(|operation| {
+            pending.history = Some(self.history.len());
+            self.history.push(operation);
+        });
+        let Some(hint) = self.step(now, target, input)? else {
             return Ok(());
         };
         let client = &mut self.clients[c];
-        client.leader = hint.map_or((target + 1) % NODES.len(), |id| id as usize - 1);
-        if let Some(pending) = client.pending.as_mut() {
-            pending.accepted_by = None;
+        if let Some(pending) = client.pending.as_mut()
+            && first_attempt.is_some()
+        {
+            pending.history = None;
+            pending.operation = self.history.pop();
         }
+        client.leader = hint.map_or((target + 1) % self.nodes.len(), |id| id as usize - 1);
         let id = client.id;
         self.record(now, id, NOT_LEADER, &[&(target as u64 + 1).to_le_bytes()]);
+        if self.clients[c].pending.is_some() {
+            self.retry_or_give_up(now, c);
+        }
         Ok(())
+    }
+
+    fn retry_or_give_up(&mut self, now: u64, c: usize) {
+        let deadline = now + 400 + self.rng.below(201);
+        let client = &mut self.clients[c];
+        let id = client.id;
+        let pending = client
+            .pending
+            .as_mut()
+            .expect("only pending ops are retried");
+        if pending.retries > 0 {
+            pending.retries -= 1;
+            pending.accepted_by = None;
+            pending.deadline = deadline;
+            self.record(now, id, RETRY, &[]);
+        } else {
+            if pending.history.is_some() {
+                self.stats.indeterminate += 1;
+            } else {
+                self.stats.failed += 1;
+            }
+            client.pending = None;
+            client.next_at = now + self.rng.below(20);
+            self.record(now, id, TIMEOUT, &[]);
+        }
     }
 
     fn start_op(&mut self, now: u64, c: usize) {
         let key = KEYS[self.rng.below(KEYS.len() as u64) as usize].to_vec();
         let is_put = self.rng.below(2) == 0;
         let deadline = now + 400 + self.rng.below(201);
+        let retries = self.rng.below(4);
         let client = &mut self.clients[c];
         client.op_id += 1;
         let value = format!("{}.{}", client.id, client.op_id).into_bytes();
-        let (op, kind) = if is_put {
+        let (id, op_id) = (client.id, client.op_id);
+        let (request, kind) = if is_put {
             let put = Put {
                 key: key.clone(),
                 value: value.clone(),
             };
-            (Op::Put(put), Kind::Put(value))
+            let command = Command {
+                client_id: id,
+                op_id,
+                op: Some(Op::Put(put)),
+            };
+            (Request::Put(command.encode_to_vec()), Kind::Put(value))
         } else {
-            (Op::Get(Get { key: key.clone() }), Kind::Get(None))
+            let request = Request::Get {
+                key: key.clone(),
+                read: 0,
+                ready: None,
+            };
+            (request, Kind::Get(None))
         };
-        let command = Command {
-            client_id: client.id,
-            op_id: client.op_id,
-            op: Some(op),
-        }
-        .encode_to_vec();
-        self.history.push(Operation {
-            client: client.id,
-            call: now,
+        self.record(now, id, CALL, &[&key]);
+        let operation = Operation {
+            client: id,
+            call: self.seq,
             ret: None,
             key,
             kind,
-        });
-        client.pending = Some(Pending {
-            op_id: client.op_id,
-            history: self.history.len() - 1,
-            command: command.clone(),
+        };
+        self.clients[c].pending = Some(Pending {
+            op_id,
+            operation: Some(operation),
+            history: None,
+            request,
             accepted_by: None,
             deadline,
+            retries,
         });
-        let id = client.id;
-        self.record(now, id, CALL, &[&command]);
     }
 
     fn step(&mut self, now: u64, i: usize, input: Input) -> Result<Option<Option<NodeId>>, String> {
@@ -522,21 +691,62 @@ impl Simulation {
         for output in outputs {
             match output {
                 Output::Send { to, message } => {
+                    if let Some(RaftMessageKind::InstallSnapshot(_)) = message.message {
+                        self.stats.install_snapshots += 1;
+                    }
                     let bytes = message.encode_to_vec();
                     self.record(now, id, SEND, &[&to.to_le_bytes(), &bytes]);
                     self.nodes[i].endpoint.send(to, bytes);
                 }
                 Output::Apply { index, data } => self.apply(now, i, index, data)?,
+                Output::Restore { index, data } => self.restore(now, i, index, &data)?,
                 Output::NotLeader { leader } => not_leader = Some(leader),
+                Output::ChangeRefused => {}
+                Output::ReadReady { id, index } => self.read_ready(i, id, index),
             }
         }
+        let node = &self.nodes[i];
+        if let Some(raft) = &node.raft
+            && node.applied >= raft.snapshot_index() + self.raft_config.snapshot_every
+        {
+            let input = Input::Snapshot {
+                index: node.applied,
+                data: node.kv.snapshot(),
+            };
+            self.stats.snapshots += 1;
+            self.step(now, i, input)?;
+        }
         Ok(not_leader)
+    }
+
+    fn restore(&mut self, now: u64, i: usize, index: u64, data: &[u8]) -> Result<(), String> {
+        let id = self.nodes[i].id;
+        self.record(now, id, RESTORE, &[&index.to_le_bytes()]);
+        let node = &mut self.nodes[i];
+        node.kv = Kv::restore(data).expect("snapshot data is an encoded KvSnapshot");
+        node.applied = index;
+        self.check_state(now, i)
+    }
+
+    fn check_state(&self, now: u64, i: usize) -> Result<(), String> {
+        let node = &self.nodes[i];
+        if self.states.get(node.applied as usize - 1) != Some(&node.kv.snapshot()) {
+            return Err(self.violation(
+                now,
+                "applied-state",
+                format!(
+                    "node {} differs from a full replay at index {}",
+                    node.id, node.applied
+                ),
+            ));
+        }
+        Ok(())
     }
 
     fn apply(&mut self, now: u64, i: usize, index: u64, data: Vec<u8>) -> Result<(), String> {
         let id = self.nodes[i].id;
         self.record(now, id, APPLY, &[&index.to_le_bytes(), &data]);
-        if index != self.nodes[i].applied.len() as u64 + 1 {
+        if index != self.nodes[i].applied + 1 {
             return Err(self.violation(
                 now,
                 "apply-order",
@@ -552,37 +762,74 @@ impl Simulation {
                 ));
             }
             Some(_) => {}
-            None => self.canonical.push(data.clone()),
+            None => {
+                let command =
+                    Command::decode(data.as_slice()).expect("log entries are encoded commands");
+                if command.client_id != 0
+                    && !self.seen_ops.insert((command.client_id, command.op_id))
+                {
+                    self.stats.duplicates_suppressed += 1;
+                }
+                self.reference
+                    .apply(&data)
+                    .expect("log entries are encoded commands");
+                self.states.push(self.reference.snapshot());
+                self.canonical.push(data.clone());
+            }
         }
-        let result = self.nodes[i]
+        self.nodes[i]
             .kv
             .apply(&data)
             .expect("log entries are encoded commands");
         let command = Command::decode(data.as_slice()).expect("log entries are encoded commands");
-        self.nodes[i].applied.push(data);
-        let Some(client) = command
+        self.nodes[i].applied = index;
+        self.check_state(now, i)?;
+        let completes = |client: &Client| {
+            client
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.op_id == command.op_id && p.accepted_by == Some(i))
+        };
+        if let Some(c) = command
             .client_id
             .checked_sub(1)
-            .and_then(|c| self.clients.get_mut(c as usize))
-        else {
-            return Ok(());
-        };
-        let Some(pending) = client
-            .pending
-            .take_if(|pending| pending.op_id == command.op_id && pending.accepted_by == Some(i))
-        else {
-            return Ok(());
-        };
-        client.next_at = now + self.rng.below(20);
-        let operation = &mut self.history[pending.history];
-        operation.ret = Some(now);
-        if let Kind::Get(value) = &mut operation.kind {
-            *value = result.found.then_some(result.value);
+            .map(|c| c as usize)
+            .filter(|&c| self.clients.get(c).is_some_and(completes))
+        {
+            self.complete(now, c, None);
+        }
+        Ok(())
+    }
+
+    fn read_ready(&mut self, i: usize, id: u64, index: u64) {
+        for client in &mut self.clients {
+            if let Some(Pending {
+                accepted_by: Some(at),
+                request: Request::Get { read, ready, .. },
+                ..
+            }) = client.pending.as_mut()
+                && *at == i
+                && *read == id
+            {
+                *ready = Some(index);
+            }
+        }
+    }
+
+    fn complete(&mut self, now: u64, c: usize, read: Option<Option<Vec<u8>>>) {
+        let next_at = now + self.rng.below(20);
+        let client = &mut self.clients[c];
+        let pending = client.pending.take().expect("only pending ops complete");
+        client.next_at = next_at;
+        let id = client.id;
+        self.record(now, id, RETURN, &[]);
+        let operation =
+            &mut self.history[pending.history.expect("an accepted op is in the history")];
+        operation.ret = Some(self.seq);
+        if let (Kind::Get(value), Some(read)) = (&mut operation.kind, read) {
+            *value = read;
         }
         self.stats.completed += 1;
-        let client_id = client.id;
-        self.record(now, client_id, RETURN, &[&index.to_le_bytes()]);
-        Ok(())
     }
 
     fn check_safety(&mut self, now: u64) -> Result<(), String> {
@@ -606,71 +853,137 @@ impl Simulation {
         }
         for (a, &(x_id, x)) in up.iter().enumerate() {
             for &(y_id, y) in &up[a + 1..] {
-                let (x, y) = (x.log_terms(), y.log_terms());
-                let shared = x.len().min(y.len());
-                if let Some(last) = (0..shared).rposition(|i| x[i] == y[i])
-                    && x[..last] != y[..last]
+                let low = x.snapshot_index().max(y.snapshot_index()) + 1;
+                let high = last_index(x).min(last_index(y));
+                let same = |i| term_of(x, i) == term_of(y, i);
+                if let Some(last) = (low..=high).rev().find(|&i| same(i))
+                    && (low..last).any(|i| !same(i))
                 {
                     return Err(self.violation(
                         now,
                         "log-matching",
                         format!(
-                            "nodes {x_id} and {y_id} match at index {} but differ before it",
-                            last + 1
+                            "nodes {x_id} and {y_id} match at index {last} but differ before it"
                         ),
                     ));
                 }
             }
         }
         for &(id, raft) in &up {
-            let terms = raft.log_terms();
-            let commit = raft.commit_index() as usize;
-            let shared = commit.min(self.committed.len());
-            if commit > terms.len() || terms[..shared] != self.committed[..shared] {
+            let (snapshot, commit) = (raft.snapshot_index(), raft.commit_index());
+            self.max_commit = self.max_commit.max(commit);
+            if commit > last_index(raft) {
                 return Err(self.violation(
                     now,
                     "committed-entry-stability",
-                    format!("node {id} lost or changed a committed entry"),
+                    format!("node {id} lost committed entries"),
                 ));
             }
-            self.committed.extend_from_slice(&terms[shared..commit]);
+            if self.committed.len() < commit as usize {
+                self.committed.resize(commit as usize, 0);
+            }
+            let known = std::iter::once((snapshot, raft.snapshot_term()))
+                .filter(|&(index, _)| index > 0)
+                .chain((snapshot + 1..=commit).map(|i| (i, term_of(raft, i))));
+            for (index, term) in known {
+                let slot = &mut self.committed[index as usize - 1];
+                if *slot != 0 && *slot != term {
+                    return Err(self.violation(
+                        now,
+                        "committed-entry-stability",
+                        format!("node {id} changed the committed entry at index {index}"),
+                    ));
+                }
+                *slot = term;
+            }
+        }
+        for &(id, raft) in &up {
+            let (index, membership) = raft.committed_membership();
+            if index == 0 {
+                continue;
+            }
+            let agreed = self
+                .committed_configs
+                .entry(index)
+                .or_insert_with(|| membership.clone());
+            if agreed != membership {
+                return Err(self.violation(
+                    now,
+                    "membership-agreement",
+                    format!("node {id} committed a different config at index {index}"),
+                ));
+            }
+        }
+        if let Some(&(id, raft)) = up
+            .iter()
+            .find(|(_, raft)| raft.snapshot_index() > self.max_commit)
+        {
+            return Err(self.violation(
+                now,
+                "snapshot-coverage",
+                format!(
+                    "node {id} has a snapshot at uncommitted index {}",
+                    raft.snapshot_index()
+                ),
+            ));
         }
         Ok(())
     }
 
     fn check_liveness(&self) -> Result<(), String> {
         let end = self.config.millis;
-        let leader = self
-            .nodes
-            .iter()
-            .any(|node| node.raft.as_ref().is_some_and(|raft| raft.is_leader()));
-        if !leader {
+        let Some(l) = self.current_leader() else {
             return Err(self.violation(
                 end,
                 "liveness",
                 "no leader at the end of the settle window",
             ));
-        }
-        if let Some(node) = self
-            .nodes
-            .iter()
-            .find(|node| node.applied != self.nodes[0].applied)
-        {
-            return Err(self.violation(
-                end,
-                "liveness",
-                format!(
-                    "node {} applied {} entries, node 1 applied {}",
-                    node.id,
-                    node.applied.len(),
-                    self.nodes[0].applied.len()
-                ),
-            ));
+        };
+        let leader = &self.nodes[l];
+        let voters = &leader
+            .raft
+            .as_ref()
+            .expect("leaders are up")
+            .membership()
+            .voters;
+        for voter in voters {
+            let node = &self.nodes[voter.id as usize - 1];
+            if (node.applied, node.kv.snapshot()) != (leader.applied, leader.kv.snapshot()) {
+                return Err(self.violation(
+                    end,
+                    "liveness",
+                    format!(
+                        "voter {} applied {} entries, leader {} applied {}",
+                        node.id, node.applied, leader.id, leader.applied
+                    ),
+                ));
+            }
         }
         Ok(())
     }
 }
 
-fn peers(id: NodeId) -> Vec<NodeId> {
-    NODES.into_iter().filter(|&peer| peer != id).collect()
+fn initial_voters(id: NodeId) -> Vec<Member> {
+    if INITIAL_VOTERS.contains(&id) {
+        members_of(&INITIAL_VOTERS)
+    } else {
+        Vec::new()
+    }
+}
+
+fn members_of(ids: &[NodeId]) -> Vec<Member> {
+    ids.iter()
+        .map(|&id| Member {
+            id,
+            addr: String::new(),
+        })
+        .collect()
+}
+
+fn last_index(raft: &Raft<SimDisk>) -> u64 {
+    raft.snapshot_index() + raft.log_terms().len() as u64
+}
+
+fn term_of(raft: &Raft<SimDisk>, index: u64) -> u64 {
+    raft.log_terms()[(index - raft.snapshot_index() - 1) as usize]
 }

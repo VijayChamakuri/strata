@@ -14,9 +14,20 @@ message RequestVoteResponse {
   bool vote_granted = 2;
 }
 
+message Member {
+  uint64 id = 1;
+  string addr = 2;
+}
+
+message Membership {
+  repeated Member voters = 1;
+  repeated Member old_voters = 2;
+}
+
 message Entry {
   uint64 term = 1;
   bytes data = 2;
+  bool config = 3;
 }
 
 message AppendEntries {
@@ -26,12 +37,31 @@ message AppendEntries {
   uint64 prev_log_term = 4;
   repeated Entry entries = 5;
   uint64 leader_commit = 6;
+  uint64 read_round = 7;
 }
 
 message AppendEntriesResponse {
   uint64 term = 1;
   bool success = 2;
   uint64 match_index = 3;
+  uint64 read_round = 4;
+}
+
+message InstallSnapshot {
+  uint64 term = 1;
+  uint64 leader_id = 2;
+  uint64 last_index = 3;
+  uint64 last_term = 4;
+  Membership membership = 5;
+  bytes data = 6;
+  uint64 read_round = 7;
+}
+
+message SnapshotFile {
+  uint64 index = 1;
+  uint64 term = 2;
+  Membership membership = 3;
+  bytes data = 4;
 }
 
 message RaftMessage {
@@ -40,5 +70,6 @@ message RaftMessage {
     RequestVoteResponse request_vote_response = 2;
     AppendEntries append_entries = 3;
     AppendEntriesResponse append_entries_response = 4;
+    InstallSnapshot install_snapshot = 5;
   }
 }

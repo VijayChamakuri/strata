@@ -1,0 +1,50 @@
+{
+  "arch": "aarch64",
+  "checker": {
+    "ok": 10000,
+    "unknown": 0,
+    "violation": 0
+  },
+  "command": [
+    "target/release/examples/run_seeds",
+    "--profile",
+    "faults",
+    "--from",
+    "0",
+    "--count",
+    "10000",
+    "--millis",
+    "10000",
+    "--out",
+    "results/m4/faults-0-9999.json"
+  ],
+  "cpu": "Apple M2",
+  "crashes": 35141,
+  "duplicates_suppressed": 6423,
+  "first_leader_virtual_ms": {
+    "max": 3981,
+    "median": 213,
+    "min": 152,
+    "p99": 1788,
+    "runs_measured": 10000
+  },
+  "git_dirty": false,
+  "git_sha": "f50054ae7a7ef61d91dbf554426a9bf4d72b7989",
+  "install_snapshots_sent": 1328829,
+  "membership_changes": 0,
+  "messages_dropped": 4291985,
+  "messages_duplicated": 430659,
+  "ops_completed": 4669738,
+  "ops_failed": 1811080,
+  "ops_indeterminate": 75127,
+  "os": "macos",
+  "partitions": 31910,
+  "profile": "faults",
+  "runs": 10000,
+  "seed_count": 10000,
+  "seed_from": 0,
+  "snapshots": 122347,
+  "violation_count": 0,
+  "violations": [],
+  "virtual_millis_per_run": 10000
+}
