@@ -35,21 +35,21 @@ impl Default for RaftConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum Input {
     Tick,
     Message { from: NodeId, message: RaftMessage },
     Propose(Vec<u8>),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum Output {
     Send { to: NodeId, message: RaftMessage },
     Apply { index: u64, data: Vec<u8> },
     NotLeader { leader: Option<NodeId> },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
     Follower,
     Candidate,

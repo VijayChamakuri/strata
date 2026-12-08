@@ -17,7 +17,7 @@ const PROPOSE: u8 = 3;
 const NO_LEADER: u8 = 4;
 const APPLY: u8 = 5;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct SimConfig {
     pub millis: u64,
     pub proposals: u64,
@@ -32,7 +32,6 @@ impl Default for SimConfig {
     }
 }
 
-#[derive(Debug)]
 pub struct Report {
     pub trace: Vec<u8>,
     pub first_leader_ms: u64,
