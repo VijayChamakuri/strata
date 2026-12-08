@@ -2,7 +2,7 @@ use std::io;
 
 use strata_core::Disk;
 use strata_log::{FsyncPolicy, Log, LogConfig, segment_name};
-use strata_sim::SimDisk;
+use strata_sim::{DiskFaults, SimDisk};
 
 fn config(fsync: FsyncPolicy) -> LogConfig {
     LogConfig {
@@ -130,6 +130,33 @@ fn zero_filled_tail_is_truncated() {
             "{zeros} zero bytes"
         );
         assert_eq!(log.append(b"next").unwrap(), 10);
+    }
+}
+
+#[test]
+fn crash_during_an_unsynced_batch_recovers_a_prefix() {
+    for seed in 0..200 {
+        let faults = DiskFaults {
+            torn_writes: true,
+            fsync_lie_per_mille: 0,
+        };
+        let config = LogConfig {
+            segment_bytes: 4096,
+            fsync: FsyncPolicy::Never,
+        };
+        let mut log = Log::open(SimDisk::with_faults(seed, faults), config).unwrap();
+        log.append(&value(0)).unwrap();
+        log.sync().unwrap();
+        for i in 1..6 {
+            log.append(&value(i)).unwrap();
+        }
+        let mut disk = log.into_disk();
+        disk.crash();
+        let log = Log::open(disk, config).unwrap();
+        let recovered = read_all(&log);
+        let written: Vec<_> = (0..6).map(|i| (i, value(i))).collect();
+        assert!(!recovered.is_empty(), "seed {seed}");
+        assert_eq!(recovered, written[..recovered.len()], "seed {seed}");
     }
 }
 

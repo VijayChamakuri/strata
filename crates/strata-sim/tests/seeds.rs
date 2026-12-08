@@ -16,3 +16,24 @@ fn joining_node_snapshots_record_the_bootstrap_config() {
         );
     }
 }
+
+#[test]
+fn torn_group_commit_batches_recover_as_torn_tails() {
+    let runs = [
+        (Profile::Faults, [87, 96, 167, 217, 245]),
+        (Profile::Membership, [27, 49, 106, 162, 227]),
+    ];
+    for (profile, seeds) in runs {
+        let config = SimConfig {
+            millis: 10_000,
+            profile,
+        };
+        for seed in seeds {
+            assert_eq!(
+                Simulation::new(seed, config).run().violation,
+                None,
+                "seed {seed}"
+            );
+        }
+    }
+}

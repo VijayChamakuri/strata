@@ -103,7 +103,7 @@ fn parse_frame(data: &[u8], position: usize) -> Frame {
         None => Frame::Bad { torn_tail: true },
         Some(payload) if frame_crc(len, offset, payload) == crc => Frame::Valid { len, offset },
         Some(_) => Frame::Bad {
-            torn_tail: end == rest.len() || rest.iter().all(|&byte| byte == 0),
+            torn_tail: rest[end..].iter().all(|&byte| byte == 0),
         },
     }
 }
