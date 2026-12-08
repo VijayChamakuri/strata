@@ -866,6 +866,7 @@ dependencies = [
  "strata-broker",
  "strata-check",
  "strata-core",
+ "strata-log",
  "strata-proto",
  "strata-raft",
 ]

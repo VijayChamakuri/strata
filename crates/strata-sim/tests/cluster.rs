@@ -1,10 +1,11 @@
 use strata_sim::{Profile, SimConfig, Simulation};
 
-const PROFILES: [Profile; 4] = [
+const PROFILES: [Profile; 5] = [
     Profile::Delay,
     Profile::Faults,
     Profile::FsyncLies,
     Profile::Membership,
+    Profile::Topics,
 ];
 
 fn config(profile: Profile) -> SimConfig {
@@ -62,6 +63,11 @@ fn two_hundred_fault_seeds_have_no_violations() {
 #[test]
 fn two_hundred_membership_seeds_have_no_violations() {
     two_hundred_seeds_have_no_violations(Profile::Membership);
+}
+
+#[test]
+fn two_hundred_topics_seeds_have_no_violations() {
+    two_hundred_seeds_have_no_violations(Profile::Topics);
 }
 
 #[test]

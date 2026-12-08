@@ -56,7 +56,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (Some(profile), Some(from), Some(count), Some(millis), Some(out)) =
         (profile, from, count, millis, out)
     else {
-        return Err("usage: run_seeds --profile delay|faults|fsync-lies|membership --from N --count N --millis N --out PATH".into());
+        return Err("usage: run_seeds --profile delay|faults|fsync-lies|membership|topics --from N --count N --millis N --out PATH".into());
     };
     let sha = git(&["rev-parse", "HEAD"])?;
     let dirty = !git(&["status", "--porcelain"])?.is_empty();
@@ -80,6 +80,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         totals.snapshots += stats.snapshots;
         totals.install_snapshots += stats.install_snapshots;
         totals.membership_changes += stats.membership_changes;
+        totals.produced += stats.produced;
+        totals.fetched += stats.fetched;
+        totals.commits_accepted += stats.commits_accepted;
+        totals.commits_rejected += stats.commits_rejected;
+        totals.compactions += stats.compactions;
+        totals.generations += stats.generations;
         match report.linearizability {
             Some(Outcome::Ok) => checked_ok += 1,
             Some(Outcome::Violation { .. }) => checked_violation += 1,
@@ -121,6 +127,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         "snapshots": totals.snapshots,
         "install_snapshots_sent": totals.install_snapshots,
         "membership_changes": totals.membership_changes,
+        "records_produced": totals.produced,
+        "records_fetched": totals.fetched,
+        "commits_accepted": totals.commits_accepted,
+        "commits_rejected": totals.commits_rejected,
+        "compactions": totals.compactions,
+        "group_generations": totals.generations,
         "checker": {
             "ok": checked_ok,
             "violation": checked_violation,

@@ -7,9 +7,13 @@ use prost::Message;
 use strata_broker::{BrokerConfig, Machine};
 use strata_check::{Kind, Operation, Outcome};
 use strata_core::{Disk, Network, NodeId, SplitMix64};
+use strata_log::LogConfig;
 use strata_proto::v1::command::Op;
 use strata_proto::v1::raft_message::Message as RaftMessageKind;
-use strata_proto::v1::{Command, Member, Membership, Put, RaftMessage};
+use strata_proto::v1::{
+    Command, CommitOffset, CreateTopic, Fetch, FetchOffset, Heartbeat, JoinGroup, LeaveGroup,
+    Member, Membership, Produce, Put, RaftMessage, Reply, TopicRecord,
+};
 use strata_raft::{Input, Output, Raft, RaftConfig};
 
 use crate::{DiskFaults, NetworkFaults, SimClock, SimDisk, SimEndpoint, SimNetwork};
@@ -17,6 +21,9 @@ use crate::{DiskFaults, NetworkFaults, SimClock, SimDisk, SimEndpoint, SimNetwor
 const INITIAL_VOTERS: [NodeId; 3] = [1, 2, 3];
 const CLIENTS: u64 = 3;
 const KEYS: [&[u8]; 3] = [b"a", b"b", b"c"];
+const RECORD_KEYS: [&[u8]; 4] = [b"k0", b"k1", b"k2", b"k3"];
+const TOPICS: [(&str, u32, bool); 2] = [("events", 3, false), ("state", 2, true)];
+const GROUP: &str = "g";
 const MAX_DELAY_MS: u64 = 30;
 const SETTLE_MS: u64 = 2000;
 const CHECK_BUDGET: u64 = 10_000_000;
@@ -35,6 +42,7 @@ const HEAL: u8 = 11;
 const RETRY: u8 = 12;
 const RESTORE: u8 = 13;
 const MEMBERSHIP: u8 = 14;
+const COMPACT: u8 = 15;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
@@ -42,6 +50,7 @@ pub enum Profile {
     Faults,
     FsyncLies,
     Membership,
+    Topics,
 }
 
 impl Profile {
@@ -51,6 +60,7 @@ impl Profile {
             Self::Faults => "faults",
             Self::FsyncLies => "fsync-lies",
             Self::Membership => "membership",
+            Self::Topics => "topics",
         }
     }
 
@@ -61,7 +71,7 @@ impl Profile {
     fn network_faults(self) -> NetworkFaults {
         match self {
             Self::Delay => NetworkFaults::default(),
-            Self::Faults | Self::FsyncLies | Self::Membership => NetworkFaults {
+            Self::Faults | Self::FsyncLies | Self::Membership | Self::Topics => NetworkFaults {
                 drop_per_mille: 20,
                 duplicate_per_mille: 20,
                 spike_per_mille: 10,
@@ -72,7 +82,7 @@ impl Profile {
     fn disk_faults(self) -> DiskFaults {
         match self {
             Self::Delay => DiskFaults::default(),
-            Self::Faults | Self::Membership => DiskFaults {
+            Self::Faults | Self::Membership | Self::Topics => DiskFaults {
                 torn_writes: true,
                 fsync_lie_per_mille: 0,
             },
@@ -88,12 +98,18 @@ impl FromStr for Profile {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        [Self::Delay, Self::Faults, Self::FsyncLies, Self::Membership]
-            .into_iter()
-            .find(|profile| profile.name() == s)
-            .ok_or_else(|| {
-                format!("profile must be delay, faults, fsync-lies or membership, got {s:?}")
-            })
+        [
+            Self::Delay,
+            Self::Faults,
+            Self::FsyncLies,
+            Self::Membership,
+            Self::Topics,
+        ]
+        .into_iter()
+        .find(|profile| profile.name() == s)
+        .ok_or_else(|| {
+            format!("profile must be delay, faults, fsync-lies, membership or topics, got {s:?}")
+        })
     }
 }
 
@@ -116,6 +132,12 @@ pub struct Stats {
     pub snapshots: u64,
     pub install_snapshots: u64,
     pub membership_changes: u64,
+    pub produced: u64,
+    pub fetched: u64,
+    pub commits_accepted: u64,
+    pub commits_rejected: u64,
+    pub compactions: u64,
+    pub generations: u64,
 }
 
 pub struct Report {
@@ -138,10 +160,17 @@ struct Node {
     applied: u64,
 }
 
+#[derive(Clone)]
+enum Query {
+    Get(Vec<u8>),
+    Fetch(Fetch),
+    FetchOffset(FetchOffset),
+}
+
 enum Request {
-    Put(Command),
-    Get {
-        key: Vec<u8>,
+    Propose(Op),
+    Read {
+        query: Query,
         read: u64,
         ready: Option<u64>,
     },
@@ -151,10 +180,20 @@ struct Pending {
     op_id: u64,
     operation: Option<Operation>,
     history: Option<usize>,
+    sent: bool,
     request: Request,
     accepted_by: Option<usize>,
     deadline: u64,
     retries: u64,
+}
+
+struct Consumer {
+    id: String,
+    generation: u64,
+    assignment: Vec<(String, u32)>,
+    positions: BTreeMap<(String, u32), u64>,
+    session_ms: u64,
+    last_beat: u64,
 }
 
 struct Client {
@@ -163,12 +202,15 @@ struct Client {
     leader: usize,
     next_at: u64,
     pending: Option<Pending>,
+    consumer: Option<Consumer>,
+    incarnation: u64,
 }
 
 pub struct Simulation {
     seed: u64,
     config: SimConfig,
     raft_config: RaftConfig,
+    broker_config: BrokerConfig,
     clock: SimClock,
     network: SimNetwork,
     rng: SplitMix64,
@@ -185,6 +227,8 @@ pub struct Simulation {
     states: Vec<Vec<u8>>,
     history: Vec<Operation>,
     seen_ops: BTreeSet<(u64, u64)>,
+    last_commits: BTreeMap<(String, String, u32), (u64, u64)>,
+    committed_records: BTreeMap<(String, u32), Vec<TopicRecord>>,
     seq: u64,
     next_read: u64,
     first_leader_ms: Option<u64>,
@@ -204,13 +248,24 @@ impl Simulation {
             ..RaftConfig::default()
         };
         let mut rng = SplitMix64::new(master.next_u64());
+        let broker_config = if config.profile == Profile::Topics {
+            BrokerConfig {
+                log: LogConfig {
+                    segment_bytes: 256 + master.next_u64() % 768,
+                    ..LogConfig::default()
+                },
+                tombstone_ms: 100 + master.next_u64() % 400,
+            }
+        } else {
+            BrokerConfig::default()
+        };
         let nodes = (1..=config.profile.slots())
             .map(|id| {
                 let disk = SimDisk::with_faults(master.next_u64(), config.profile.disk_faults());
                 Node {
                     id,
                     endpoint: network.endpoint(id),
-                    machine: machine(&disk),
+                    machine: machine(&disk, broker_config),
                     raft: Some(
                         Raft::open(id, initial_voters(id), disk, raft_config)
                             .expect("open an empty SimDisk"),
@@ -229,12 +284,15 @@ impl Simulation {
                 leader: rng.below(INITIAL_VOTERS.len() as u64) as usize,
                 next_at: rng.below(100),
                 pending: None,
+                consumer: None,
+                incarnation: 0,
             })
             .collect();
         Self {
             seed,
             config,
             raft_config,
+            broker_config,
             clock,
             network,
             rng,
@@ -247,10 +305,12 @@ impl Simulation {
             committed_configs: BTreeMap::new(),
             max_commit: 0,
             canonical: Vec::new(),
-            reference: machine(&SimDisk::default()),
+            reference: machine(&SimDisk::default(), broker_config),
             states: Vec::new(),
             history: Vec::new(),
             seen_ops: BTreeSet::new(),
+            last_commits: BTreeMap::new(),
+            committed_records: BTreeMap::new(),
             seq: 0,
             next_read: 0,
             first_leader_ms: None,
@@ -273,6 +333,7 @@ impl Simulation {
             _ => None,
         });
         let network = self.network.stats();
+        self.stats.generations = self.reference.generation(GROUP);
         self.stats.dropped = network.dropped;
         self.stats.duplicated = network.duplicated;
         Report {
@@ -323,6 +384,13 @@ impl Simulation {
             for i in 0..self.nodes.len() {
                 self.step(now, i, Input::Tick)?;
             }
+            if self.config.profile == Profile::Topics {
+                for i in 0..self.nodes.len() {
+                    if self.nodes[i].raft.is_some() && self.rng.below(300) == 0 {
+                        self.compact(now, i)?;
+                    }
+                }
+            }
             if self.changed {
                 self.check_safety(now)?;
             }
@@ -330,14 +398,23 @@ impl Simulation {
         }
         for client in &mut self.clients {
             match client.pending.take() {
-                Some(Pending {
-                    history: Some(_), ..
-                }) => self.stats.indeterminate += 1,
+                Some(Pending { sent: true, .. }) => self.stats.indeterminate += 1,
                 Some(_) => self.stats.failed += 1,
                 None => {}
             }
         }
         self.check_liveness()
+    }
+
+    fn compact(&mut self, now: u64, i: usize) -> Result<(), String> {
+        let id = self.nodes[i].id;
+        self.record(now, id, COMPACT, &[]);
+        self.stats.compactions += 1;
+        self.changed = true;
+        if let Err(err) = self.nodes[i].machine.compact(now) {
+            return self.disk_error(now, i, err);
+        }
+        self.check_partitions(now, i, false)
     }
 
     fn violation(&self, now: u64, property: &str, detail: impl Display) -> String {
@@ -523,7 +600,7 @@ impl Simulation {
                 continue;
             };
             let id = node.id;
-            node.machine = machine(&disk);
+            node.machine = machine(&disk, self.broker_config);
             let raft = Raft::open(id, initial_voters(id), disk, self.raft_config)
                 .map_err(|err| self.violation(now, "recovery", format!("node {id}: {err}")))?;
             let node = &mut self.nodes[i];
@@ -552,16 +629,16 @@ impl Simulation {
             return Ok(());
         }
         if let Some(i) = pending.accepted_by {
-            if let Request::Get {
-                key,
+            if let Request::Read {
+                query,
                 ready: Some(index),
                 ..
             } = &pending.request
                 && self.nodes[i].raft.is_some()
                 && self.nodes[i].applied >= *index
             {
-                let value = self.nodes[i].machine.kv().get(key).cloned();
-                self.complete(now, c, Some(value));
+                let query = query.clone();
+                self.answer(now, c, i, query)?;
             }
             return Ok(());
         }
@@ -570,36 +647,43 @@ impl Simulation {
             client.leader = (target + 1) % self.nodes.len();
             return Ok(());
         }
+        let id = client.id;
         let pending = client.pending.as_mut().expect("started above");
         pending.accepted_by = Some(target);
         let input = match &mut pending.request {
-            Request::Put(command) => {
-                let stamped = Command {
+            Request::Propose(op) => {
+                let command = Command {
+                    client_id: id,
+                    op_id: pending.op_id,
+                    op: Some(op.clone()),
                     now_ms: now,
-                    ..command.clone()
                 };
-                Input::Propose(vec![stamped.encode_to_vec()])
+                Input::Propose(vec![command.encode_to_vec()])
             }
-            Request::Get { read, ready, .. } => {
+            Request::Read { read, ready, .. } => {
                 self.next_read += 1;
                 *read = self.next_read;
                 *ready = None;
                 Input::Read(*read)
             }
         };
-        let first_attempt = pending.operation.take().map(|operation| {
+        let first_attempt = !pending.sent;
+        pending.sent = true;
+        if let Some(operation) = pending.operation.take() {
             pending.history = Some(self.history.len());
             self.history.push(operation);
-        });
+        }
         let Some(hint) = self.step(now, target, input)? else {
             return Ok(());
         };
         let client = &mut self.clients[c];
         if let Some(pending) = client.pending.as_mut()
-            && first_attempt.is_some()
+            && first_attempt
         {
-            pending.history = None;
-            pending.operation = self.history.pop();
+            pending.sent = false;
+            if pending.history.take().is_some() {
+                pending.operation = self.history.pop();
+            }
         }
         client.leader = hint.map_or((target + 1) % self.nodes.len(), |id| id as usize - 1);
         let id = client.id;
@@ -624,7 +708,7 @@ impl Simulation {
             pending.deadline = deadline;
             self.record(now, id, RETRY, &[]);
         } else {
-            if pending.history.is_some() {
+            if pending.sent {
                 self.stats.indeterminate += 1;
             } else {
                 self.stats.failed += 1;
@@ -636,52 +720,185 @@ impl Simulation {
     }
 
     fn start_op(&mut self, now: u64, c: usize) {
-        let key = KEYS[self.rng.below(KEYS.len() as u64) as usize].to_vec();
-        let puts_in = if self.partition_until.is_some() { 8 } else { 2 };
-        let is_put = self.rng.below(puts_in) == 0;
+        self.clients[c].op_id += 1;
+        let (request, checked) = if self.config.profile == Profile::Topics && self.rng.below(3) > 0
+        {
+            self.broker_op(now, c)
+        } else {
+            self.kv_op(c)
+        };
         let deadline = now + 400 + self.rng.below(201);
         let retries = self.rng.below(4);
-        let client = &mut self.clients[c];
-        client.op_id += 1;
-        let value = format!("{}.{}", client.id, client.op_id).into_bytes();
-        let (id, op_id) = (client.id, client.op_id);
-        let (request, kind) = if is_put {
-            let put = Put {
-                key: key.clone(),
-                value: value.clone(),
-            };
-            let command = Command {
-                client_id: id,
-                op_id,
-                op: Some(Op::Put(put)),
-                now_ms: 0,
-            };
-            (Request::Put(command), Kind::Put(value))
-        } else {
-            let request = Request::Get {
-                key: key.clone(),
-                read: 0,
-                ready: None,
-            };
-            (request, Kind::Get(None))
-        };
+        let (id, op_id) = (self.clients[c].id, self.clients[c].op_id);
+        let key = checked.as_ref().map_or(Vec::new(), |(key, _)| key.clone());
         self.record(now, id, CALL, &[&key]);
-        let operation = Operation {
+        let operation = checked.map(|(key, kind)| Operation {
             client: id,
             call: self.seq,
             ret: None,
             key,
             kind,
-        };
+        });
         self.clients[c].pending = Some(Pending {
             op_id,
-            operation: Some(operation),
+            operation,
             history: None,
+            sent: false,
             request,
             accepted_by: None,
             deadline,
             retries,
         });
+    }
+
+    fn kv_op(&mut self, c: usize) -> (Request, Option<(Vec<u8>, Kind)>) {
+        let key = KEYS[self.rng.below(KEYS.len() as u64) as usize].to_vec();
+        let puts_in = if self.partition_until.is_some() { 8 } else { 2 };
+        if self.rng.below(puts_in) > 0 {
+            let read = Request::Read {
+                query: Query::Get(key.clone()),
+                read: 0,
+                ready: None,
+            };
+            return (read, Some((key, Kind::Get(None))));
+        }
+        let client = &self.clients[c];
+        let value = format!("{}.{}", client.id, client.op_id).into_bytes();
+        let put = Put {
+            key: key.clone(),
+            value: value.clone(),
+        };
+        (
+            Request::Propose(Op::Put(put)),
+            Some((key, Kind::Put(value))),
+        )
+    }
+
+    fn broker_op(&mut self, now: u64, c: usize) -> (Request, Option<(Vec<u8>, Kind)>) {
+        let roll = self.rng.below(30);
+        let pick = self.rng.next_u64();
+        let client = &mut self.clients[c];
+        let Some(consumer) = &client.consumer else {
+            return match roll {
+                0..3 => self.create_topic(pick),
+                3..12 => self.join(c, pick),
+                _ => self.produce(c, pick),
+            };
+        };
+        let group = GROUP.to_string();
+        let member = consumer.id.clone();
+        if now >= consumer.last_beat + consumer.session_ms / 3 {
+            let beat = Heartbeat { group, member };
+            return (Request::Propose(Op::Heartbeat(beat)), None);
+        }
+        let owned = consumer
+            .assignment
+            .get(pick as usize % consumer.assignment.len().max(1));
+        match (roll, owned) {
+            (0, _) => (
+                Request::Propose(Op::LeaveGroup(LeaveGroup { group, member })),
+                None,
+            ),
+            (1, _) => {
+                client.consumer = None;
+                client.incarnation += 1;
+                self.produce(c, pick)
+            }
+            (2..8, _) | (_, None) => self.produce(c, pick),
+            (_, Some((topic, partition))) => {
+                let (topic, partition) = (topic.clone(), *partition);
+                let key = format!("{GROUP}/{topic}/{partition}").into_bytes();
+                match consumer.positions.get(&(topic.clone(), partition)) {
+                    None => {
+                        let fetch = FetchOffset {
+                            group,
+                            topic,
+                            partition,
+                        };
+                        let query = Query::FetchOffset(fetch);
+                        let read = Request::Read {
+                            query,
+                            read: 0,
+                            ready: None,
+                        };
+                        (read, Some((key, Kind::Get(None))))
+                    }
+                    Some(&offset) if pick.is_multiple_of(2) => {
+                        let fetch = Fetch {
+                            topic,
+                            partition,
+                            offset,
+                            max: 5,
+                        };
+                        let read = Request::Read {
+                            query: Query::Fetch(fetch),
+                            read: 0,
+                            ready: None,
+                        };
+                        (read, None)
+                    }
+                    Some(&offset) => {
+                        let commit = CommitOffset {
+                            group,
+                            generation: consumer.generation,
+                            member,
+                            topic,
+                            partition,
+                            offset,
+                        };
+                        let value = offset.to_string().into_bytes();
+                        let propose = Request::Propose(Op::CommitOffset(commit));
+                        (propose, Some((key, Kind::Put(value))))
+                    }
+                }
+            }
+        }
+    }
+
+    fn create_topic(&self, pick: u64) -> (Request, Option<(Vec<u8>, Kind)>) {
+        let (name, partitions, compact) = TOPICS[pick as usize % TOPICS.len()];
+        let create = CreateTopic {
+            name: name.to_string(),
+            partitions,
+            compact,
+        };
+        (Request::Propose(Op::CreateTopic(create)), None)
+    }
+
+    fn join(&mut self, c: usize, pick: u64) -> (Request, Option<(Vec<u8>, Kind)>) {
+        let client = &self.clients[c];
+        let join = JoinGroup {
+            group: GROUP.to_string(),
+            member: format!("c{}-{}", client.id, client.incarnation),
+            topics: TOPICS.iter().map(|(name, ..)| name.to_string()).collect(),
+            session_timeout_ms: 300 + pick % 700,
+        };
+        (Request::Propose(Op::JoinGroup(join)), None)
+    }
+
+    fn produce(&mut self, c: usize, pick: u64) -> (Request, Option<(Vec<u8>, Kind)>) {
+        let (topic, partitions, _) = TOPICS[pick as usize % TOPICS.len()];
+        let partition = (self.rng.below(2) == 0).then(|| self.rng.below(partitions.into()) as u32);
+        let key = RECORD_KEYS[self.rng.below(RECORD_KEYS.len() as u64) as usize].to_vec();
+        let client = &self.clients[c];
+        let values = (0..1 + self.rng.below(3))
+            .map(|j| {
+                let tombstone = self.rng.below(8) == 0;
+                let value = format!("{}.{}.{j}", client.id, client.op_id);
+                if tombstone {
+                    Vec::new()
+                } else {
+                    value.into_bytes()
+                }
+            })
+            .collect();
+        let produce = Produce {
+            topic: topic.to_string(),
+            partition,
+            key,
+            values,
+        };
+        (Request::Propose(Op::Produce(produce)), None)
     }
 
     fn step(&mut self, now: u64, i: usize, input: Input) -> Result<Option<Option<NodeId>>, String> {
@@ -751,7 +968,8 @@ impl Simulation {
             return self.disk_error(now, i, err);
         }
         node.applied = index;
-        self.check_state(now, i)
+        self.check_state(now, i)?;
+        self.check_partitions(now, i, false)
     }
 
     fn check_state(&self, now: u64, i: usize) -> Result<(), String> {
@@ -788,27 +1006,21 @@ impl Simulation {
                 ));
             }
             Some(_) => {}
-            None => {
-                let command =
-                    Command::decode(data.as_slice()).expect("log entries are encoded commands");
-                if command.client_id != 0
-                    && !self.seen_ops.insert((command.client_id, command.op_id))
-                {
-                    self.stats.duplicates_suppressed += 1;
-                }
-                self.reference
-                    .apply(index, &data)
-                    .expect("the reference disk has no faults");
-                self.states.push(self.reference.state());
-                self.canonical.push(data.clone());
-            }
+            None => self.apply_canonical(now, index, &data)?,
         }
-        if let Err(err) = self.nodes[i].machine.apply(index, &data) {
-            return self.disk_error(now, i, err);
-        }
+        let reply = match self.nodes[i].machine.apply(index, &data) {
+            Ok(reply) => reply,
+            Err(err) => return self.disk_error(now, i, err),
+        };
         let command = Command::decode(data.as_slice()).expect("log entries are encoded commands");
         self.nodes[i].applied = index;
         self.check_state(now, i)?;
+        if let Some(Op::Produce(produce)) = &command.op
+            && reply.error.is_empty()
+        {
+            let end = reply.offset + produce.values.len() as u64;
+            self.check_records(now, i, &produce.topic, reply.partition, reply.offset..end)?;
+        }
         let completes = |client: &Client| {
             client
                 .pending
@@ -821,7 +1033,273 @@ impl Simulation {
             .map(|c| c as usize)
             .filter(|&c| self.clients.get(c).is_some_and(completes))
         {
-            self.complete(now, c, None);
+            self.finish_proposal(now, c, command.op, reply)?;
+        }
+        Ok(())
+    }
+
+    fn apply_canonical(&mut self, now: u64, index: u64, data: &[u8]) -> Result<(), String> {
+        let command = Command::decode(data).expect("log entries are encoded commands");
+        if matches!(command.op, Some(Op::Put(_)))
+            && !self.seen_ops.insert((command.client_id, command.op_id))
+        {
+            self.stats.duplicates_suppressed += 1;
+        }
+        let reply = self
+            .reference
+            .apply(index, data)
+            .expect("the reference disk has no faults");
+        self.states.push(self.reference.state());
+        self.canonical.push(data.to_vec());
+        if !reply.error.is_empty() {
+            return Ok(());
+        }
+        match command.op {
+            Some(Op::Produce(produce)) => {
+                let fetch = Fetch {
+                    topic: produce.topic.clone(),
+                    partition: reply.partition,
+                    offset: reply.offset,
+                    max: produce.values.len() as u32,
+                };
+                let written = self.reference.fetch(&fetch).expect("no faults").records;
+                let records = self
+                    .committed_records
+                    .entry((produce.topic, reply.partition))
+                    .or_default();
+                records.extend(written);
+            }
+            Some(Op::CommitOffset(commit)) => {
+                let generation = self.reference.generation(&commit.group);
+                let key = (commit.group, commit.topic, commit.partition);
+                if let Some(&(previous, offset)) = self.last_commits.get(&key)
+                    && previous == generation
+                    && commit.offset < offset
+                {
+                    let (group, topic, partition) = key;
+                    return Err(self.violation(
+                        now,
+                        "offset-regression",
+                        format!(
+                            "group {group} {topic}/{partition} moved from {offset} to {} in generation {generation}",
+                            commit.offset
+                        ),
+                    ));
+                }
+                self.last_commits.insert(key, (generation, commit.offset));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn finish_proposal(
+        &mut self,
+        now: u64,
+        c: usize,
+        op: Option<Op>,
+        reply: Reply,
+    ) -> Result<(), String> {
+        let accepted = reply.error.is_empty();
+        let client = &mut self.clients[c];
+        match op {
+            Some(Op::Produce(produce)) if accepted => {
+                let written = self
+                    .committed_records
+                    .get(&(produce.topic.clone(), reply.partition))
+                    .and_then(|records| {
+                        records
+                            .get(reply.offset as usize..)?
+                            .get(..produce.values.len())
+                    });
+                let acked = written.is_some_and(|written| {
+                    written
+                        .iter()
+                        .zip(&produce.values)
+                        .all(|(r, value)| r.key == produce.key && r.value == *value)
+                });
+                if !acked {
+                    return Err(self.violation(
+                        now,
+                        "produce-ack",
+                        format!(
+                            "{}/{} offset {} does not hold the acknowledged records",
+                            produce.topic, reply.partition, reply.offset
+                        ),
+                    ));
+                }
+                self.stats.produced += produce.values.len() as u64;
+            }
+            Some(Op::JoinGroup(join)) if accepted => {
+                client.consumer = Some(Consumer {
+                    id: join.member,
+                    generation: reply.generation,
+                    assignment: assigned(&reply),
+                    positions: BTreeMap::new(),
+                    session_ms: join.session_timeout_ms,
+                    last_beat: now,
+                });
+            }
+            Some(Op::Heartbeat(_)) if accepted => {
+                if let Some(consumer) = client.consumer.as_mut() {
+                    if consumer.generation != reply.generation {
+                        consumer.positions.clear();
+                    }
+                    consumer.generation = reply.generation;
+                    consumer.assignment = assigned(&reply);
+                    consumer.last_beat = now;
+                }
+            }
+            Some(Op::Heartbeat(_) | Op::LeaveGroup(_)) => client.consumer = None,
+            Some(Op::CommitOffset(_)) if accepted => self.stats.commits_accepted += 1,
+            Some(Op::CommitOffset(_)) => {
+                self.stats.commits_rejected += 1;
+                // An earlier attempt of a retried commit may still have been accepted.
+                client.pending.as_mut().expect("pending").history = None;
+            }
+            _ => {}
+        }
+        self.complete(now, c, None);
+        Ok(())
+    }
+
+    fn answer(&mut self, now: u64, c: usize, i: usize, query: Query) -> Result<(), String> {
+        let machine = &self.nodes[i].machine;
+        let read = match query {
+            Query::Get(key) => Some(machine.kv().get(&key).cloned()),
+            Query::FetchOffset(fetch) => {
+                let reply = machine.fetch_offset(&fetch);
+                let offset = reply.found.then_some(reply.offset);
+                self.set_position(c, (fetch.topic, fetch.partition), offset.unwrap_or(0));
+                Some(offset.map(|offset| offset.to_string().into_bytes()))
+            }
+            Query::Fetch(fetch) => {
+                let records = machine
+                    .fetch(&fetch)
+                    .map_err(|err| self.violation(now, "disk", err))?
+                    .records;
+                let committed = self
+                    .committed_records
+                    .get(&(fetch.topic.clone(), fetch.partition));
+                if let Some(record) = records
+                    .iter()
+                    .find(|r| committed.and_then(|c| c.get(r.offset as usize)) != Some(r))
+                {
+                    return Err(self.violation(
+                        now,
+                        "fetch",
+                        format!(
+                            "node {} served {}/{} offset {} that is not the committed record",
+                            self.nodes[i].id, fetch.topic, fetch.partition, record.offset
+                        ),
+                    ));
+                }
+                self.stats.fetched += records.len() as u64;
+                if let Some(last) = records.last() {
+                    self.set_position(c, (fetch.topic, fetch.partition), last.offset + 1);
+                }
+                None
+            }
+        };
+        self.complete(now, c, read);
+        Ok(())
+    }
+
+    fn set_position(&mut self, c: usize, partition: (String, u32), offset: u64) {
+        if let Some(consumer) = self.clients[c].consumer.as_mut()
+            && consumer.assignment.contains(&partition)
+        {
+            consumer.positions.insert(partition, offset);
+        }
+    }
+
+    fn check_partitions(&self, now: u64, i: usize, end: bool) -> Result<(), String> {
+        for (topic, partitions, _) in TOPICS {
+            for partition in 0..partitions {
+                let committed = self
+                    .committed_records
+                    .get(&(topic.to_string(), partition))
+                    .map_or(0, Vec::len) as u64;
+                let request = Fetch {
+                    topic: topic.to_string(),
+                    partition,
+                    offset: 0,
+                    max: u32::MAX,
+                };
+                let records = self.nodes[i]
+                    .machine
+                    .fetch(&request)
+                    .map_err(|err| self.violation(now, "disk", err))?
+                    .records;
+                let bound = if end {
+                    committed
+                } else {
+                    records.last().map_or(0, |r| r.offset + 1)
+                };
+                self.check_records(now, i, topic, partition, 0..bound)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_records(
+        &self,
+        now: u64,
+        i: usize,
+        topic: &str,
+        partition: u32,
+        range: std::ops::Range<u64>,
+    ) -> Result<(), String> {
+        let request = Fetch {
+            topic: topic.to_string(),
+            partition,
+            offset: range.start,
+            max: (range.end - range.start) as u32,
+        };
+        let records = self.nodes[i]
+            .machine
+            .fetch(&request)
+            .map_err(|err| self.violation(now, "disk", err))?
+            .records;
+        let empty = Vec::new();
+        let committed = self
+            .committed_records
+            .get(&(topic.to_string(), partition))
+            .unwrap_or(&empty);
+        let compact = TOPICS
+            .iter()
+            .any(|&(name, _, compact)| name == topic && compact);
+        let mut newest = None;
+        let mut present = records.iter().peekable();
+        for offset in range {
+            let expected = committed.get(offset as usize);
+            let fault = match (present.next_if(|r| r.offset == offset), expected) {
+                (Some(record), Some(expected)) if record == expected => continue,
+                (None, Some(expected)) => {
+                    let newest: &BTreeMap<&[u8], u64> = newest.get_or_insert_with(|| {
+                        committed
+                            .iter()
+                            .map(|r| (r.key.as_slice(), r.offset))
+                            .collect()
+                    });
+                    let superseded = newest[expected.key.as_slice()] > offset;
+                    let expired = expected.value.is_empty()
+                        && expected.time_ms + self.broker_config.tombstone_ms <= now;
+                    if compact && (superseded || expired) {
+                        continue;
+                    }
+                    ("compaction", "lacks")
+                }
+                _ => ("partition-records", "holds a different record at"),
+            };
+            return Err(self.violation(
+                now,
+                fault.0,
+                format!(
+                    "node {} {} {topic}/{partition} offset {offset}",
+                    self.nodes[i].id, fault.1
+                ),
+            ));
         }
         Ok(())
     }
@@ -830,7 +1308,7 @@ impl Simulation {
         for client in &mut self.clients {
             if let Some(Pending {
                 accepted_by: Some(at),
-                request: Request::Get { read, ready, .. },
+                request: Request::Read { read, ready, .. },
                 ..
             }) = client.pending.as_mut()
                 && *at == i
@@ -848,11 +1326,12 @@ impl Simulation {
         client.next_at = next_at;
         let id = client.id;
         self.record(now, id, RETURN, &[]);
-        let operation =
-            &mut self.history[pending.history.expect("an accepted op is in the history")];
-        operation.ret = Some(self.seq);
-        if let (Kind::Get(value), Some(read)) = (&mut operation.kind, read) {
-            *value = read;
+        if let Some(index) = pending.history {
+            let operation = &mut self.history[index];
+            operation.ret = Some(self.seq);
+            if let (Kind::Get(value), Some(read)) = (&mut operation.kind, read) {
+                *value = read;
+            }
         }
         self.stats.completed += 1;
     }
@@ -972,7 +1451,9 @@ impl Simulation {
             .membership()
             .voters;
         for voter in voters {
-            let node = &self.nodes[voter.id as usize - 1];
+            let i = voter.id as usize - 1;
+            let node = &self.nodes[i];
+            self.check_partitions(end, i, true)?;
             if (node.applied, node.machine.state()) != (leader.applied, leader.machine.state()) {
                 return Err(self.violation(
                     end,
@@ -996,9 +1477,17 @@ fn initial_voters(id: NodeId) -> Vec<Member> {
     }
 }
 
-fn machine(disk: &SimDisk) -> Machine<SimDisk> {
+fn machine(disk: &SimDisk, config: BrokerConfig) -> Machine<SimDisk> {
     let topics = disk.scoped("topics").expect("SimDisk scopes never fail");
-    Machine::new(topics, BrokerConfig::default())
+    Machine::new(topics, config)
+}
+
+fn assigned(reply: &Reply) -> Vec<(String, u32)> {
+    reply
+        .assignment
+        .iter()
+        .map(|a| (a.topic.clone(), a.partition))
+        .collect()
 }
 
 fn members_of(ids: &[NodeId]) -> Vec<Member> {

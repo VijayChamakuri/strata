@@ -9,6 +9,7 @@ prost.workspace = true
 strata-broker.workspace = true
 strata-check.workspace = true
 strata-core.workspace = true
+strata-log.workspace = true
 strata-proto.workspace = true
 strata-raft.workspace = true
 
