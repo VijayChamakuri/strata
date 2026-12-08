@@ -8,12 +8,12 @@ use strata_core::{Network, NodeId, SplitMix64};
 use strata_kv::Kv;
 use strata_proto::v1::command::Op;
 use strata_proto::v1::raft_message::Message as RaftMessageKind;
-use strata_proto::v1::{Command, Member, Put, RaftMessage};
+use strata_proto::v1::{Command, Member, Membership, Put, RaftMessage};
 use strata_raft::{Input, Output, Raft, RaftConfig};
 
 use crate::{DiskFaults, NetworkFaults, SimClock, SimDisk, SimEndpoint, SimNetwork};
 
-const NODES: [NodeId; 3] = [1, 2, 3];
+const INITIAL_VOTERS: [NodeId; 3] = [1, 2, 3];
 const CLIENTS: u64 = 3;
 const KEYS: [&[u8]; 3] = [b"a", b"b", b"c"];
 const MAX_DELAY_MS: u64 = 30;
@@ -33,12 +33,14 @@ const PARTITION: u8 = 10;
 const HEAL: u8 = 11;
 const RETRY: u8 = 12;
 const RESTORE: u8 = 13;
+const MEMBERSHIP: u8 = 14;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
     Delay,
     Faults,
     FsyncLies,
+    Membership,
 }
 
 impl Profile {
@@ -47,13 +49,18 @@ impl Profile {
             Self::Delay => "delay",
             Self::Faults => "faults",
             Self::FsyncLies => "fsync-lies",
+            Self::Membership => "membership",
         }
+    }
+
+    fn slots(self) -> u64 {
+        if self == Self::Membership { 5 } else { 3 }
     }
 
     fn network_faults(self) -> NetworkFaults {
         match self {
             Self::Delay => NetworkFaults::default(),
-            Self::Faults | Self::FsyncLies => NetworkFaults {
+            Self::Faults | Self::FsyncLies | Self::Membership => NetworkFaults {
                 drop_per_mille: 20,
                 duplicate_per_mille: 20,
                 spike_per_mille: 10,
@@ -64,7 +71,7 @@ impl Profile {
     fn disk_faults(self) -> DiskFaults {
         match self {
             Self::Delay => DiskFaults::default(),
-            Self::Faults => DiskFaults {
+            Self::Faults | Self::Membership => DiskFaults {
                 torn_writes: true,
                 fsync_lie_per_mille: 0,
             },
@@ -80,10 +87,12 @@ impl FromStr for Profile {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        [Self::Delay, Self::Faults, Self::FsyncLies]
+        [Self::Delay, Self::Faults, Self::FsyncLies, Self::Membership]
             .into_iter()
             .find(|profile| profile.name() == s)
-            .ok_or_else(|| format!("profile must be delay, faults or fsync-lies, got {s:?}"))
+            .ok_or_else(|| {
+                format!("profile must be delay, faults, fsync-lies or membership, got {s:?}")
+            })
     }
 }
 
@@ -105,6 +114,7 @@ pub struct Stats {
     pub duplicates_suppressed: u64,
     pub snapshots: u64,
     pub install_snapshots: u64,
+    pub membership_changes: u64,
 }
 
 pub struct Report {
@@ -167,6 +177,7 @@ pub struct Simulation {
     trace: Vec<u8>,
     leaders: BTreeMap<u64, NodeId>,
     committed: Vec<u64>,
+    committed_configs: BTreeMap<u64, Membership>,
     max_commit: u64,
     canonical: Vec<Vec<u8>>,
     reference: Kv,
@@ -192,15 +203,14 @@ impl Simulation {
             ..RaftConfig::default()
         };
         let mut rng = SplitMix64::new(master.next_u64());
-        let nodes = NODES
-            .iter()
-            .map(|&id| {
+        let nodes = (1..=config.profile.slots())
+            .map(|id| {
                 let disk = SimDisk::with_faults(master.next_u64(), config.profile.disk_faults());
                 Node {
                     id,
                     endpoint: network.endpoint(id),
                     raft: Some(
-                        Raft::open(id, voters(&NODES), disk, raft_config)
+                        Raft::open(id, initial_voters(id), disk, raft_config)
                             .expect("open an empty SimDisk"),
                     ),
                     parked: None,
@@ -215,7 +225,7 @@ impl Simulation {
             .map(|id| Client {
                 id,
                 op_id: 0,
-                leader: rng.below(NODES.len() as u64) as usize,
+                leader: rng.below(INITIAL_VOTERS.len() as u64) as usize,
                 next_at: rng.below(100),
                 pending: None,
             })
@@ -233,6 +243,7 @@ impl Simulation {
             trace: Vec::new(),
             leaders: BTreeMap::new(),
             committed: Vec::new(),
+            committed_configs: BTreeMap::new(),
             max_commit: 0,
             canonical: Vec::new(),
             reference: Kv::default(),
@@ -279,7 +290,7 @@ impl Simulation {
             self.changed = false;
             if self.config.profile != Profile::Delay {
                 if now < settle_at {
-                    self.inject_faults(now);
+                    self.inject_faults(now)?;
                 } else if now == settle_at {
                     self.settle(now);
                 }
@@ -348,19 +359,17 @@ impl Simulation {
         }
     }
 
-    fn inject_faults(&mut self, now: u64) {
+    fn inject_faults(&mut self, now: u64) -> Result<(), String> {
+        let slots = self.nodes.len() as u64;
         match self.partition_until {
             Some(until) if now >= until => self.heal(now),
             None if self.rng.below(1500) == 0 => {
-                let isolated = self.rng.below(4);
-                let groups: Vec<Vec<NodeId>> = if isolated == 3 {
-                    NODES.iter().map(|&id| vec![id]).collect()
+                let isolated = self.rng.below(slots + 1);
+                let groups: Vec<Vec<NodeId>> = if isolated == slots {
+                    (1..=slots).map(|id| vec![id]).collect()
                 } else {
-                    let alone = NODES[isolated as usize];
-                    vec![
-                        vec![alone],
-                        NODES.into_iter().filter(|&id| id != alone).collect(),
-                    ]
+                    let alone = isolated + 1;
+                    vec![vec![alone], (1..=slots).filter(|&id| id != alone).collect()]
                 };
                 let groups: Vec<&[NodeId]> = groups.iter().map(Vec::as_slice).collect();
                 self.network.partition(&groups);
@@ -375,7 +384,7 @@ impl Simulation {
             .iter()
             .all(|node| node.raft.is_some() && node.crash_by.is_none());
         if quiet && self.rng.below(1500) == 0 {
-            let i = self.rng.below(NODES.len() as u64) as usize;
+            let i = self.rng.below(slots) as usize;
             if self.rng.below(2) == 0 {
                 self.crash(now, i);
             } else {
@@ -394,6 +403,69 @@ impl Simulation {
                 self.crash(now, i);
             }
         }
+        if self.config.profile == Profile::Membership && self.rng.below(1000) == 0 {
+            self.change_membership(now)?;
+        }
+        Ok(())
+    }
+
+    fn change_membership(&mut self, now: u64) -> Result<(), String> {
+        let Some(l) = self.current_leader() else {
+            return Ok(());
+        };
+        let leader = self.nodes[l].raft.as_ref().expect("leaders are up");
+        let current: BTreeSet<NodeId> = leader
+            .committed_membership()
+            .1
+            .voters
+            .iter()
+            .map(|m| m.id)
+            .collect();
+        let before = leader.membership().clone();
+        let spares: Vec<NodeId> = (1..=self.nodes.len() as u64)
+            .filter(|id| !current.contains(id))
+            .collect();
+        let mut voters = current.clone();
+        if self.rng.below(2) == 0 && !spares.is_empty() {
+            voters.insert(spares[self.rng.below(spares.len() as u64) as usize]);
+        }
+        if self.rng.below(2) == 0 {
+            let victim = if self.rng.below(3) == 0 {
+                self.nodes[l].id
+            } else {
+                *current
+                    .iter()
+                    .nth(self.rng.below(current.len() as u64) as usize)
+                    .expect("index is below the length")
+            };
+            voters.remove(&victim);
+        }
+        if voters == current || !(3..=5).contains(&voters.len()) {
+            return Ok(());
+        }
+        let ids: Vec<NodeId> = voters.into_iter().collect();
+        let id = self.nodes[l].id;
+        let encoded: Vec<u8> = ids.iter().flat_map(|id| id.to_le_bytes()).collect();
+        self.record(now, id, MEMBERSHIP, &[&encoded]);
+        self.step(now, l, Input::ChangeMembership(members_of(&ids)))?;
+        if self.nodes[l]
+            .raft
+            .as_ref()
+            .is_some_and(|raft| *raft.membership() != before)
+        {
+            self.stats.membership_changes += 1;
+        }
+        Ok(())
+    }
+
+    fn current_leader(&self) -> Option<usize> {
+        (0..self.nodes.len())
+            .filter_map(|i| {
+                let raft = self.nodes[i].raft.as_ref()?;
+                raft.is_leader().then_some((raft.term(), i))
+            })
+            .max()
+            .map(|(_, i)| i)
     }
 
     fn heal(&mut self, now: u64) {
@@ -447,7 +519,7 @@ impl Simulation {
                 continue;
             };
             let id = node.id;
-            let raft = Raft::open(id, voters(&NODES), disk, self.raft_config)
+            let raft = Raft::open(id, initial_voters(id), disk, self.raft_config)
                 .map_err(|err| self.violation(now, "recovery", format!("node {id}: {err}")))?;
             let node = &mut self.nodes[i];
             node.raft = Some(raft);
@@ -471,7 +543,7 @@ impl Simulation {
         let client = &mut self.clients[c];
         let pending = client.pending.as_ref().expect("started above");
         if now >= pending.deadline {
-            client.leader = (client.leader + 1) % NODES.len();
+            client.leader = (client.leader + 1) % self.nodes.len();
             self.retry_or_give_up(now, c);
             return Ok(());
         }
@@ -491,7 +563,7 @@ impl Simulation {
         }
         let target = client.leader;
         if self.nodes[target].raft.is_none() {
-            client.leader = (target + 1) % NODES.len();
+            client.leader = (target + 1) % self.nodes.len();
             return Ok(());
         }
         let pending = client.pending.as_mut().expect("started above");
@@ -519,7 +591,7 @@ impl Simulation {
             pending.history = None;
             pending.operation = self.history.pop();
         }
-        client.leader = hint.map_or((target + 1) % NODES.len(), |id| id as usize - 1);
+        client.leader = hint.map_or((target + 1) % self.nodes.len(), |id| id as usize - 1);
         let id = client.id;
         self.record(now, id, NOT_LEADER, &[&(target as u64 + 1).to_le_bytes()]);
         if self.clients[c].pending.is_some() {
@@ -825,6 +897,23 @@ impl Simulation {
                 *slot = term;
             }
         }
+        for &(id, raft) in &up {
+            let (index, membership) = raft.committed_membership();
+            if index == 0 {
+                continue;
+            }
+            let agreed = self
+                .committed_configs
+                .entry(index)
+                .or_insert_with(|| membership.clone());
+            if agreed != membership {
+                return Err(self.violation(
+                    now,
+                    "membership-agreement",
+                    format!("node {id} committed a different config at index {index}"),
+                ));
+            }
+        }
         if let Some(&(id, raft)) = up
             .iter()
             .find(|(_, raft)| raft.snapshot_index() > self.max_commit)
@@ -843,37 +932,46 @@ impl Simulation {
 
     fn check_liveness(&self) -> Result<(), String> {
         let end = self.config.millis;
-        let leader = self
-            .nodes
-            .iter()
-            .any(|node| node.raft.as_ref().is_some_and(|raft| raft.is_leader()));
-        if !leader {
+        let Some(l) = self.current_leader() else {
             return Err(self.violation(
                 end,
                 "liveness",
                 "no leader at the end of the settle window",
             ));
-        }
-        let first = &self.nodes[0];
-        if let Some(node) = self
-            .nodes
-            .iter()
-            .find(|node| (node.applied, node.kv.snapshot()) != (first.applied, first.kv.snapshot()))
-        {
-            return Err(self.violation(
-                end,
-                "liveness",
-                format!(
-                    "node {} applied {} entries, node {} applied {}",
-                    node.id, node.applied, first.id, first.applied
-                ),
-            ));
+        };
+        let leader = &self.nodes[l];
+        let voters = &leader
+            .raft
+            .as_ref()
+            .expect("leaders are up")
+            .membership()
+            .voters;
+        for voter in voters {
+            let node = &self.nodes[voter.id as usize - 1];
+            if (node.applied, node.kv.snapshot()) != (leader.applied, leader.kv.snapshot()) {
+                return Err(self.violation(
+                    end,
+                    "liveness",
+                    format!(
+                        "voter {} applied {} entries, leader {} applied {}",
+                        node.id, node.applied, leader.id, leader.applied
+                    ),
+                ));
+            }
         }
         Ok(())
     }
 }
 
-fn voters(ids: &[NodeId]) -> Vec<Member> {
+fn initial_voters(id: NodeId) -> Vec<Member> {
+    if INITIAL_VOTERS.contains(&id) {
+        members_of(&INITIAL_VOTERS)
+    } else {
+        Vec::new()
+    }
+}
+
+fn members_of(ids: &[NodeId]) -> Vec<Member> {
     ids.iter()
         .map(|&id| Member {
             id,

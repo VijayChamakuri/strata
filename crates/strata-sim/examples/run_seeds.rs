@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (Some(profile), Some(from), Some(count), Some(millis), Some(out)) =
         (profile, from, count, millis, out)
     else {
-        return Err("usage: run_seeds --profile delay|faults|fsync-lies --from N --count N --millis N --out PATH".into());
+        return Err("usage: run_seeds --profile delay|faults|fsync-lies|membership --from N --count N --millis N --out PATH".into());
     };
     let sha = git(&["rev-parse", "HEAD"])?;
     let dirty = !git(&["status", "--porcelain"])?.is_empty();
@@ -58,6 +58,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         totals.duplicates_suppressed += stats.duplicates_suppressed;
         totals.snapshots += stats.snapshots;
         totals.install_snapshots += stats.install_snapshots;
+        totals.membership_changes += stats.membership_changes;
         match report.linearizability {
             Some(Outcome::Ok) => checked_ok += 1,
             Some(Outcome::Violation { .. }) => checked_violation += 1,
@@ -97,6 +98,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         "duplicates_suppressed": totals.duplicates_suppressed,
         "snapshots": totals.snapshots,
         "install_snapshots_sent": totals.install_snapshots,
+        "membership_changes": totals.membership_changes,
         "checker": {
             "ok": checked_ok,
             "violation": checked_violation,

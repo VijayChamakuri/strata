@@ -1,6 +1,11 @@
 use strata_sim::{Profile, SimConfig, Simulation};
 
-const PROFILES: [Profile; 3] = [Profile::Delay, Profile::Faults, Profile::FsyncLies];
+const PROFILES: [Profile; 4] = [
+    Profile::Delay,
+    Profile::Faults,
+    Profile::FsyncLies,
+    Profile::Membership,
+];
 
 fn config(profile: Profile) -> SimConfig {
     SimConfig {
@@ -37,17 +42,26 @@ fn profile_names_round_trip() {
     assert!("chaos".parse::<Profile>().is_err());
 }
 
-#[test]
-fn two_hundred_fault_seeds_have_no_violations() {
+fn two_hundred_seeds_have_no_violations(profile: Profile) {
     let config = SimConfig {
         millis: 10_000,
-        profile: Profile::Faults,
+        profile,
     };
     for seed in 0..200 {
         let report = Simulation::new(seed, config).run();
         assert_eq!(report.violation, None);
         assert!(report.stats.completed > 0);
     }
+}
+
+#[test]
+fn two_hundred_fault_seeds_have_no_violations() {
+    two_hundred_seeds_have_no_violations(Profile::Faults);
+}
+
+#[test]
+fn two_hundred_membership_seeds_have_no_violations() {
+    two_hundred_seeds_have_no_violations(Profile::Membership);
 }
 
 #[test]
