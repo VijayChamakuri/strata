@@ -10,8 +10,8 @@ Raft lives in `strata-raft`, not in `strata-core` as ADR 0001 first said: it own
 
 `Raft::open(id, peers, disk, config)` then `step(now_ms, input) -> Vec<Output>`.
 
-- Inputs: a timer tick, a `RaftMessage` from a peer, or a client proposal.
-- Outputs, in order: messages to send, committed entries to apply (each exactly once, by index), or not-leader with the known leader id.
+- Inputs: a timer tick, a `RaftMessage` from a peer, or a client proposal. M4 adds snapshots, membership changes and reads (ADR 0006).
+- Outputs, in order: messages to send, committed entries to apply (each exactly once, by index), or not-leader with the known leader id. M4 adds `Restore`, `ReadReady` and `ChangeRefused` (ADR 0006).
 - Messages are the prost types in `proto/strata/v1/raft.proto`; the simulator sends them as encoded bytes through the `Network` trait, and M4 sends the same messages over gRPC.
 
 ## Storage

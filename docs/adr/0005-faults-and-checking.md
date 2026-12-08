@@ -18,7 +18,7 @@ Every fault decision is drawn from the run's seed. A run has a fault window foll
 
 ## Clients and history
 
-Three clients each keep one operation outstanding: a put or a get on one of three keys, so operations conflict. Gets go through the Raft log. A client sends to the node it believes is the leader and follows not-leader hints. An operation completes when the node that accepted it applies the matching entry; a get returns that node's KV value at apply time. An operation without an answer within 400-600 virtual ms is indeterminate: it may or may not have taken effect, and the client moves on. Duplicate entries for the same (client, op id) apply once.
+Three clients each keep one operation outstanding: a put or a get on one of three keys, so operations conflict. Gets went through the Raft log in M3; since M4 they use read-index and clients retry (ADR 0006). A client sends to the node it believes is the leader and follows not-leader hints. An operation completes when the node that accepted it applies the matching entry; a get returns that node's KV value at apply time. An operation without an answer within 400-600 virtual ms is indeterminate: it may or may not have taken effect, and the client moves on. Duplicate entries for the same (client, op id) apply once.
 
 ## Checking
 

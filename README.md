@@ -29,7 +29,7 @@ flowchart LR
     api --> obs
 ```
 
-Status: M3: fault injection, KV and linearizability checker.
+Status: M4: snapshots, membership change, read-index reads, real TCP and gRPC transport.
 
 ## Quickstart
 
@@ -42,15 +42,29 @@ cargo run -p strata-server -- read 127.0.0.1:7101 0 10
 cargo run -p strata-sim --release --example run_seeds -- --profile faults --from 0 --count 100 --millis 10000 --out /tmp/strata-seeds.json
 ```
 
-## Replay a seed
+## Run a 3-node cluster
 
-The simulator has not found a real bug yet. This replays the **injected** commit-without-majority bug, which exists only behind a cargo feature and is never counted as found; seed 0 reports the first violated property:
+Run each node in its own terminal. `STRATA_PEER_ADDR` defaults to the node's own entry in `STRATA_PEERS`.
 
 ```sh
-cargo run -p strata-sim --release --features strata-raft/injected-commit-without-majority --example run_seeds -- --profile faults --from 0 --count 1 --millis 10000 --out /tmp/strata-replay.json
+STRATA_NODE_ID=1 STRATA_CLIENT_ADDR=127.0.0.1:7101 STRATA_DATA_DIR=./data/node-1 STRATA_PEERS=1=127.0.0.1:7111,2=127.0.0.1:7112,3=127.0.0.1:7113 cargo run -p strata-server -- serve
+STRATA_NODE_ID=2 STRATA_CLIENT_ADDR=127.0.0.1:7102 STRATA_DATA_DIR=./data/node-2 STRATA_PEERS=1=127.0.0.1:7111,2=127.0.0.1:7112,3=127.0.0.1:7113 cargo run -p strata-server -- serve
+STRATA_NODE_ID=3 STRATA_CLIENT_ADDR=127.0.0.1:7103 STRATA_DATA_DIR=./data/node-3 STRATA_PEERS=1=127.0.0.1:7111,2=127.0.0.1:7112,3=127.0.0.1:7113 cargo run -p strata-server -- serve
+cargo run -p strata-server -- kv put 127.0.0.1:7101 color blue
+cargo run -p strata-server -- kv get 127.0.0.1:7101 color
 ```
 
-`serve` reads `STRATA_NODE_ID` (default 1), `STRATA_CLIENT_ADDR` (default 127.0.0.1:7101), `STRATA_DATA_DIR` (default ./data/node-1) and `STRATA_FSYNC` (always or never, default always); see `.env.example`.
+A node that is not the leader answers with the leader's id; send the command to that node's client port (`710N`). `strata members ADDR ID=PEER_ADDR,...` changes the voters.
+
+## Replay a seed
+
+Seed 17131 is a real bug the simulator found in M4: a joining node snapshotted an empty membership. It is fixed, and replaying it now passes ([details](seeds/m4/17131.md)):
+
+```sh
+cargo run -p strata-sim --release --example run_seeds -- --profile membership --from 17131 --count 1 --millis 10000 --out /tmp/strata-replay.json
+```
+
+`serve` reads `STRATA_NODE_ID` (default 1), `STRATA_CLIENT_ADDR` (default 127.0.0.1:7101), `STRATA_DATA_DIR` (default ./data/node-1), `STRATA_FSYNC` (always or never, default always), and for cluster mode `STRATA_PEERS` and `STRATA_PEER_ADDR`; without `STRATA_PEERS` it runs the single-node log. See `.env.example`.
 
 ## Docs
 

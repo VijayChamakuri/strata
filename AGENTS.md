@@ -16,11 +16,14 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p strata-sim --features strata-raft/injected-commit-without-majority --test injected
+cargo test -p strata-sim --features strata-raft/injected-read-without-quorum --test injected_read
 cargo run -p strata-server -- serve
 cargo run -p strata-server -- health 127.0.0.1:7101
 cargo run -p strata-server -- append 127.0.0.1:7101 hello
 cargo run -p strata-server -- read 127.0.0.1:7101 0 10
 ```
+
+Cluster mode: `strata serve` with `STRATA_PEERS` (`1=127.0.0.1:7111,2=127.0.0.1:7112,3=127.0.0.1:7113`) and optionally `STRATA_PEER_ADDR`; clients use `strata kv put|get` and `strata members`. Tests bind `127.0.0.1:0`; manual clusters use the ADR 0001 ports.
 
 The toolchain is pinned in `rust-toolchain.toml`. `protoc` is vendored; no system install is needed.
 
@@ -50,4 +53,4 @@ The toolchain is pinned in `rust-toolchain.toml`. `protoc` is vendored; no syste
 
 ## Current state
 
-M3 merged: fault profiles, KV, linearizability checker; seed runs in results/m3/.
+M4 merged: snapshots, joint consensus, read-index, real transport; runs in results/m4/.
