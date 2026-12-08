@@ -122,17 +122,18 @@ fn conflicting_suffix_is_truncated_and_follower_catches_up() {
         ]
     );
     assert_eq!(node.log_terms(), [1, 2, 2]);
-    let reopened = open(1, node.log.into_disk());
+    let reopened = open(1, node.into_disk());
     assert_eq!(reopened.log_terms(), [1, 2, 2]);
 }
 
 #[test]
 fn hard_state_survives_reopen() {
     let mut node = open(1, SimDisk::default());
+    node.step(0, Input::Tick).unwrap();
     let deadline = node.election_deadline;
     let outputs = node.step(deadline, Input::Tick).unwrap();
     assert_eq!(outputs.len(), 2);
-    let mut disk = node.log.into_disk();
+    let mut disk = node.into_disk();
     disk.crash();
     let mut node = open(1, disk);
     assert_eq!((node.term(), node.voted_for), (1, Some(1)));
@@ -161,6 +162,7 @@ fn leader_commits_only_entries_from_its_own_term_by_majority() {
     let mut node = open(1, SimDisk::default());
     node.step(0, append(1, 2, (0, 0), &[(1, "old")], 0))
         .unwrap();
+    node.step(0, Input::Tick).unwrap();
     let deadline = node.election_deadline;
     node.step(deadline, Input::Tick).unwrap();
     node.step(deadline, message(2, vote_response(2, true)))
@@ -192,6 +194,7 @@ fn append_entries_are_capped() {
         },
     )
     .unwrap();
+    node.step(0, Input::Tick).unwrap();
     let deadline = node.election_deadline;
     node.step(deadline, Input::Tick).unwrap();
     node.step(deadline, message(2, vote_response(1, true)))

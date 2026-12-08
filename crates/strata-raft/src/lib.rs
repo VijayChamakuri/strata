@@ -128,7 +128,7 @@ impl<D: Disk> Raft<D> {
             .iter()
             .map(|(_, record)| record_term(record))
             .collect();
-        let mut raft = Self {
+        Ok(Self {
             id,
             peers,
             config,
@@ -147,9 +147,7 @@ impl<D: Disk> Raft<D> {
             match_index: BTreeMap::new(),
             rng: SplitMix64::new(config.seed ^ id.wrapping_mul(0x9E37_79B9_7F4A_7C15)),
             outputs: Vec::new(),
-        };
-        raft.reset_election_deadline(0);
-        Ok(raft)
+        })
     }
 
     pub fn term(&self) -> u64 {
@@ -168,7 +166,15 @@ impl<D: Disk> Raft<D> {
         &self.terms
     }
 
+    pub fn into_disk(self) -> D {
+        self.log.into_disk()
+    }
+
     pub fn step(&mut self, now: u64, input: Input) -> io::Result<Vec<Output>> {
+        // A deadline of 0 means not yet armed, so a reopened node waits a full timeout.
+        if self.election_deadline == 0 {
+            self.reset_election_deadline(now);
+        }
         match input {
             Input::Tick => self.tick(now)?,
             Input::Message { from, message } => self.receive(now, from, message)?,
