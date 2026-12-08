@@ -80,6 +80,10 @@ enum Frame {
     Bad { torn_tail: bool },
 }
 
+fn frame_crc(len: u32, payload: &[u8]) -> u32 {
+    crc32c::crc32c_append(crc32c::crc32c(&len.to_le_bytes()), payload)
+}
+
 fn parse_frame(data: &[u8], position: usize) -> Frame {
     let rest = &data[position..];
     let Some(header) = rest.get(..HEADER_BYTES as usize) else {
@@ -90,9 +94,9 @@ fn parse_frame(data: &[u8], position: usize) -> Frame {
     let end = HEADER_BYTES as usize + len as usize;
     match rest.get(HEADER_BYTES as usize..end) {
         None => Frame::Bad { torn_tail: true },
-        Some(payload) if crc32c::crc32c(payload) == crc => Frame::Valid(len),
+        Some(payload) if frame_crc(len, payload) == crc => Frame::Valid(len),
         Some(_) => Frame::Bad {
-            torn_tail: end == rest.len(),
+            torn_tail: end == rest.len() || rest.iter().all(|&byte| byte == 0),
         },
     }
 }
@@ -179,7 +183,7 @@ impl<D: Disk> Log<D> {
         }
         let mut frame = Vec::with_capacity(frame_bytes as usize);
         frame.extend_from_slice(&len.to_le_bytes());
-        frame.extend_from_slice(&crc32c::crc32c(payload).to_le_bytes());
+        frame.extend_from_slice(&frame_crc(len, payload).to_le_bytes());
         frame.extend_from_slice(payload);
         let segment = self.segments.len() - 1;
         let active = &mut self.segments[segment];
@@ -199,6 +203,27 @@ impl<D: Disk> Log<D> {
         Ok(offset)
     }
 
+    pub fn truncate_after(&mut self, offset: u64) -> io::Result<()> {
+        let Some(&entry) = usize::try_from(offset)
+            .ok()
+            .and_then(|offset| self.index.get(offset))
+        else {
+            return Ok(());
+        };
+        self.failed = true;
+        while self.segments.len() > entry.segment + 1 {
+            let segment = self.segments.pop().unwrap();
+            self.disk.remove(&segment.name)?;
+        }
+        let active = &mut self.segments[entry.segment];
+        self.disk.truncate(&active.name, entry.position)?;
+        self.disk.sync(&active.name)?;
+        active.size = entry.position;
+        self.index.truncate(offset as usize);
+        self.failed = false;
+        Ok(())
+    }
+
     pub fn read(&self, from: u64, max: usize) -> io::Result<Vec<(u64, Vec<u8>)>> {
         let start = usize::try_from(from)
             .unwrap_or(usize::MAX)
@@ -214,6 +239,10 @@ impl<D: Disk> Log<D> {
                 Ok((offset as u64, payload))
             })
             .collect()
+    }
+
+    pub fn disk_mut(&mut self) -> &mut D {
+        &mut self.disk
     }
 
     pub fn into_disk(self) -> D {

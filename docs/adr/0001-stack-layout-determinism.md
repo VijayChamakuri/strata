@@ -7,15 +7,15 @@ Status: accepted
 A Rust Cargo workspace under `crates/`:
 
 - `strata-proto`: gRPC definitions (tonic, prost; protoc vendored).
-- `strata-core`: the `Clock`, `Disk` and `Network` seam traits; later the Raft state machine.
+- `strata-core`: the `Clock`, `Disk` and `Network` seam traits and `SplitMix64`.
 - `strata-sim`: deterministic implementations of the seams.
 - `strata-server`: real `Clock` and `Disk`, the gRPC service and the `strata` binary.
 
-Later crates arrive with the milestone that needs them: `strata-log` at M1, `strata-check` at M3, `strata-operator` at M6.
+Later crates arrive with the milestone that needs them: `strata-log` at M1, `strata-raft` at M2 (see ADR 0004), `strata-check` at M3, `strata-operator` at M6.
 
 ## Determinism
 
-Raft is a synchronous, event-driven state machine in `strata-core`: messages, timer ticks and disk completions go in, actions come out (`step(event) -> actions`). `strata-server` is a thin tokio shell that performs real I/O. The simulator drives the same core with a virtual clock, in-memory disk and in-memory network, all seeded from one u64.
+Raft is a synchronous, event-driven state machine in `strata-raft` (ADR 0004): messages, timer ticks and disk completions go in, actions come out (`step(event) -> actions`). `strata-server` is a thin tokio shell that performs real I/O. The simulator drives the same core with a virtual clock, in-memory disk and in-memory network, all seeded from one u64.
 
 ## Ports
 

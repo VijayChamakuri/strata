@@ -4,7 +4,7 @@ Status: accepted
 
 ## Frame
 
-Each record is `len: u32 LE | crc32c(payload): u32 LE | payload`. Records get dense u64 offsets starting at 0.
+Each record is `len: u32 LE | crc32c(len bytes, payload): u32 LE | payload`. The CRC covers the length field and the payload, so eight zero bytes are not a valid empty record. Records get dense u64 offsets starting at 0.
 
 ## Segments
 
@@ -16,9 +16,10 @@ The offset index lives in memory only. `Log::open` rebuilds it by scanning every
 
 ## Recovery
 
-- A short frame, or a CRC-failing frame that ends exactly at the end of the file, in the last segment is a torn write: the tail is truncated from that frame onwards, synced, and appends continue at the next offset.
+- In the last segment, a short frame, a CRC-failing frame that ends exactly at the end of the file, or a remainder that is all zero bytes (left by a power loss) is a torn write: the tail is truncated from that frame onwards, synced, and appends continue at the next offset.
 - Any other bad frame, a bad frame in an earlier segment, a malformed segment name or a gap between segment base offsets makes `open` fail. Data is never dropped silently.
 - After a failed write or fsync the log refuses further appends until it is reopened, because the on-disk tail is unknown.
+- `truncate_after(offset)` removes every record at or after `offset`: later segments are removed newest first (`FsDisk::remove` syncs the directory), then the containing segment is truncated and synced. A crash part-way leaves a longer valid prefix, never a gap.
 
 ## Durability
 

@@ -80,6 +80,14 @@ impl Disk for FsDisk {
         self.file(name)?.set_len(len)
     }
 
+    fn remove(&mut self, name: &str) -> io::Result<()> {
+        self.file(name)?;
+        fs::remove_file(self.dir.join(name))?;
+        self.files.remove(name);
+        self.created.remove(name);
+        File::open(&self.dir)?.sync_all()
+    }
+
     fn list(&self) -> io::Result<Vec<String>> {
         Ok(self.files.keys().cloned().collect())
     }
@@ -119,6 +127,9 @@ mod tests {
         let mut disk = FsDisk::open(dir.path()).unwrap();
         disk.append("00.log", b"data").unwrap();
         disk.sync("00.log").unwrap();
+        disk.append("01.log", b"removed").unwrap();
+        disk.sync("01.log").unwrap();
+        disk.remove("01.log").unwrap();
         drop(disk);
         let disk = FsDisk::open(dir.path()).unwrap();
         assert_eq!(disk.list().unwrap(), vec!["00.log"]);

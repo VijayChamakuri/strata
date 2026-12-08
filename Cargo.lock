@@ -804,6 +804,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "strata-raft"
+version = "0.0.0"
+dependencies = [
+ "crc32c",
+ "strata-core",
+ "strata-log",
+ "strata-proto",
+ "strata-sim",
+]
+
+[[package]]
 name = "strata-server"
 version = "0.0.0"
 dependencies = [
@@ -819,7 +830,11 @@ dependencies = [
 name = "strata-sim"
 version = "0.0.0"
 dependencies = [
+ "prost",
+ "serde_json",
  "strata-core",
+ "strata-proto",
+ "strata-raft",
 ]
 
 [[package]]
