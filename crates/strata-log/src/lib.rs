@@ -157,11 +157,12 @@ impl<D: Disk> Log<D> {
                     }
                 }
             }
+            // A reopened file may still hold bytes the previous handle never synced.
             segments.push(Segment {
                 base,
                 name: name.clone(),
                 size: position as u64,
-                dirty: false,
+                dirty: true,
             });
         }
         let base = segments.first().map_or(0, |s| s.base);

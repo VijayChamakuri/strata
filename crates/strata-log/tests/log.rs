@@ -161,6 +161,23 @@ fn crash_during_an_unsynced_batch_recovers_a_prefix() {
 }
 
 #[test]
+fn reopening_without_a_crash_still_syncs_what_the_old_handle_left_unsynced() {
+    let log = log_with(5, FsyncPolicy::Never);
+    let mut log = Log::open(log.into_disk(), config(FsyncPolicy::Never)).unwrap();
+    for i in 5..10 {
+        log.append(&value(i)).unwrap();
+    }
+    log.sync().unwrap();
+    let mut disk = log.into_disk();
+    disk.crash();
+    let log = Log::open(disk, config(FsyncPolicy::Never)).unwrap();
+    assert_eq!(
+        read_all(&log),
+        (0..10).map(|i| (i, value(i))).collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn corrupt_record_before_the_tail_is_an_error() {
     let mut disk = log_with(10, FsyncPolicy::Always).into_disk();
     let last = disk.list().unwrap().pop().unwrap();
