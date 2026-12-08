@@ -11,6 +11,10 @@ pub struct Kv {
 }
 
 impl Kv {
+    pub fn get(&self, key: &[u8]) -> Option<&Vec<u8>> {
+        self.data.get(key)
+    }
+
     pub fn snapshot(&self) -> Vec<u8> {
         KvSnapshot {
             pairs: self
@@ -135,6 +139,10 @@ mod tests {
         assert_eq!(results[1], found("x"));
         assert_eq!(results[4], found("y"));
         assert_eq!(results[5], CommandResult::default());
+        let mut kv = Kv::default();
+        kv.apply(&entries[0]).unwrap();
+        assert_eq!(kv.get(b"a"), Some(&b"x".to_vec()));
+        assert_eq!(kv.get(b"b"), None);
     }
 
     #[test]

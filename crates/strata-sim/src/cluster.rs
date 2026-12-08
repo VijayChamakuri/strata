@@ -8,7 +8,7 @@ use strata_core::{Network, NodeId, SplitMix64};
 use strata_kv::Kv;
 use strata_proto::v1::command::Op;
 use strata_proto::v1::raft_message::Message as RaftMessageKind;
-use strata_proto::v1::{Command, Get, Member, Put, RaftMessage};
+use strata_proto::v1::{Command, Member, Put, RaftMessage};
 use strata_raft::{Input, Output, Raft, RaftConfig};
 
 use crate::{DiskFaults, NetworkFaults, SimClock, SimDisk, SimEndpoint, SimNetwork};
@@ -127,11 +127,20 @@ struct Node {
     applied: u64,
 }
 
+enum Request {
+    Put(Vec<u8>),
+    Get {
+        key: Vec<u8>,
+        read: u64,
+        ready: Option<u64>,
+    },
+}
+
 struct Pending {
     op_id: u64,
     operation: Option<Operation>,
     history: Option<usize>,
-    command: Vec<u8>,
+    request: Request,
     accepted_by: Option<usize>,
     deadline: u64,
     retries: u64,
@@ -165,6 +174,7 @@ pub struct Simulation {
     history: Vec<Operation>,
     seen_ops: BTreeSet<(u64, u64)>,
     seq: u64,
+    next_read: u64,
     first_leader_ms: Option<u64>,
     stats: Stats,
     changed: bool,
@@ -230,6 +240,7 @@ impl Simulation {
             history: Vec::new(),
             seen_ops: BTreeSet::new(),
             seq: 0,
+            next_read: 0,
             first_leader_ms: None,
             stats: Stats::default(),
             changed: false,
@@ -460,10 +471,22 @@ impl Simulation {
         let client = &mut self.clients[c];
         let pending = client.pending.as_ref().expect("started above");
         if now >= pending.deadline {
+            client.leader = (client.leader + 1) % NODES.len();
             self.retry_or_give_up(now, c);
             return Ok(());
         }
-        if pending.accepted_by.is_some() {
+        if let Some(i) = pending.accepted_by {
+            if let Request::Get {
+                key,
+                ready: Some(index),
+                ..
+            } = &pending.request
+                && self.nodes[i].raft.is_some()
+                && self.nodes[i].applied >= *index
+            {
+                let value = self.nodes[i].kv.get(key).cloned();
+                self.complete(now, c, Some(value));
+            }
             return Ok(());
         }
         let target = client.leader;
@@ -473,12 +496,20 @@ impl Simulation {
         }
         let pending = client.pending.as_mut().expect("started above");
         pending.accepted_by = Some(target);
-        let command = pending.command.clone();
+        let input = match &mut pending.request {
+            Request::Put(command) => Input::Propose(command.clone()),
+            Request::Get { read, ready, .. } => {
+                self.next_read += 1;
+                *read = self.next_read;
+                *ready = None;
+                Input::Read(*read)
+            }
+        };
         let first_attempt = pending.operation.take().map(|operation| {
             pending.history = Some(self.history.len());
             self.history.push(operation);
         });
-        let Some(hint) = self.step(now, target, Input::Propose(command))? else {
+        let Some(hint) = self.step(now, target, input)? else {
             return Ok(());
         };
         let client = &mut self.clients[c];
@@ -530,23 +561,27 @@ impl Simulation {
         let client = &mut self.clients[c];
         client.op_id += 1;
         let value = format!("{}.{}", client.id, client.op_id).into_bytes();
-        let (op, kind) = if is_put {
+        let (id, op_id) = (client.id, client.op_id);
+        let (request, kind) = if is_put {
             let put = Put {
                 key: key.clone(),
                 value: value.clone(),
             };
-            (Op::Put(put), Kind::Put(value))
+            let command = Command {
+                client_id: id,
+                op_id,
+                op: Some(Op::Put(put)),
+            };
+            (Request::Put(command.encode_to_vec()), Kind::Put(value))
         } else {
-            (Op::Get(Get { key: key.clone() }), Kind::Get(None))
+            let request = Request::Get {
+                key: key.clone(),
+                read: 0,
+                ready: None,
+            };
+            (request, Kind::Get(None))
         };
-        let command = Command {
-            client_id: client.id,
-            op_id: client.op_id,
-            op: Some(op),
-        }
-        .encode_to_vec();
-        let (id, op_id) = (client.id, client.op_id);
-        self.record(now, id, CALL, &[&command]);
+        self.record(now, id, CALL, &[&key]);
         let operation = Operation {
             client: id,
             call: self.seq,
@@ -558,7 +593,7 @@ impl Simulation {
             op_id,
             operation: Some(operation),
             history: None,
-            command,
+            request,
             accepted_by: None,
             deadline,
             retries,
@@ -595,6 +630,7 @@ impl Simulation {
                 Output::Restore { index, data } => self.restore(now, i, index, &data)?,
                 Output::NotLeader { leader } => not_leader = Some(leader),
                 Output::ChangeRefused => {}
+                Output::ReadReady { id, index } => self.read_ready(i, id, index),
             }
         }
         let node = &self.nodes[i];
@@ -669,37 +705,59 @@ impl Simulation {
                 self.canonical.push(data.clone());
             }
         }
-        let result = self.nodes[i]
+        self.nodes[i]
             .kv
             .apply(&data)
             .expect("log entries are encoded commands");
         let command = Command::decode(data.as_slice()).expect("log entries are encoded commands");
         self.nodes[i].applied = index;
         self.check_state(now, i)?;
-        let Some(client) = command
+        let completes = |client: &Client| {
+            client
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.op_id == command.op_id && p.accepted_by == Some(i))
+        };
+        if let Some(c) = command
             .client_id
             .checked_sub(1)
-            .and_then(|c| self.clients.get_mut(c as usize))
-        else {
-            return Ok(());
-        };
-        let Some(pending) = client
-            .pending
-            .take_if(|pending| pending.op_id == command.op_id && pending.accepted_by == Some(i))
-        else {
-            return Ok(());
-        };
-        client.next_at = now + self.rng.below(20);
-        let client_id = client.id;
-        self.record(now, client_id, RETURN, &[&index.to_le_bytes()]);
+            .map(|c| c as usize)
+            .filter(|&c| self.clients.get(c).is_some_and(completes))
+        {
+            self.complete(now, c, None);
+        }
+        Ok(())
+    }
+
+    fn read_ready(&mut self, i: usize, id: u64, index: u64) {
+        for client in &mut self.clients {
+            if let Some(Pending {
+                accepted_by: Some(at),
+                request: Request::Get { read, ready, .. },
+                ..
+            }) = client.pending.as_mut()
+                && *at == i
+                && *read == id
+            {
+                *ready = Some(index);
+            }
+        }
+    }
+
+    fn complete(&mut self, now: u64, c: usize, read: Option<Option<Vec<u8>>>) {
+        let next_at = now + self.rng.below(20);
+        let client = &mut self.clients[c];
+        let pending = client.pending.take().expect("only pending ops complete");
+        client.next_at = next_at;
+        let id = client.id;
+        self.record(now, id, RETURN, &[]);
         let operation =
             &mut self.history[pending.history.expect("an accepted op is in the history")];
         operation.ret = Some(self.seq);
-        if let Kind::Get(value) = &mut operation.kind {
-            *value = result.found.then_some(result.value);
+        if let (Kind::Get(value), Some(read)) = (&mut operation.kind, read) {
+            *value = read;
         }
         self.stats.completed += 1;
-        Ok(())
     }
 
     fn check_safety(&mut self, now: u64) -> Result<(), String> {
