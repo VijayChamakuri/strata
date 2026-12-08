@@ -741,7 +741,7 @@ impl<D: Disk> Raft<D> {
         if prev >= self.snapshot_index
             && (prev > self.last_index() || self.term_at(prev) != Some(m.prev_log_term))
         {
-            let hint = self.last_index().min(prev - 1);
+            let hint = self.last_index().min(prev.saturating_sub(1));
             self.send_append_response(from, false, hint, m.read_round);
             return Ok(());
         }

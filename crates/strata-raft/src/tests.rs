@@ -588,3 +588,12 @@ fn follower_syncs_once_per_append_entries_before_acknowledging() {
     disk.crash();
     assert_eq!(open(2, disk).log_terms(), [1, 1, 1]);
 }
+
+#[test]
+fn append_entries_at_index_zero_with_a_nonzero_term_is_refused() {
+    let mut node = open(2, SimDisk::default());
+    assert_eq!(
+        node.step(0, append(1, 1, (0, 1), &[], 0)).unwrap(),
+        vec![sent(1, append_response(1, false, 0))]
+    );
+}
