@@ -1,0 +1,14 @@
+syntax = "proto3";
+
+package strata.v1;
+
+service Node {
+  rpc Health(HealthRequest) returns (HealthResponse);
+}
+
+message HealthRequest {}
+
+message HealthResponse {
+  uint64 node_id = 1;
+  string version = 2;
+}
