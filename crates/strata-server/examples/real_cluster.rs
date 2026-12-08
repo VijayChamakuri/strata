@@ -1,74 +1,21 @@
+mod common;
 #[path = "../tests/support/mod.rs"]
 mod support;
 
 use std::collections::BTreeMap;
 use std::env;
 use std::error::Error;
-use std::fs::{self, File};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::fs;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
+use common::{CLIENT_ADDRS, cpu, output, spawn, strata_binary};
 use serde_json::json;
 use strata_check::Outcome;
 use strata_core::NodeId;
 use strata_proto::v1::PutRequest;
 use strata_server::cluster_client;
 use support::{Workload, lost_acknowledged_writes};
-
-const CLIENT_ADDRS: [&str; 3] = ["127.0.0.1:7101", "127.0.0.1:7102", "127.0.0.1:7103"];
-const PEERS: &str = "1=127.0.0.1:7111,2=127.0.0.1:7112,3=127.0.0.1:7113";
-
-fn output(program: &str, args: &[&str]) -> Result<String, Box<dyn Error>> {
-    let output = Command::new(program).args(args).output()?;
-    if !output.status.success() {
-        return Err(format!("{program} {args:?} failed").into());
-    }
-    Ok(String::from_utf8(output.stdout)?.trim().to_string())
-}
-
-fn cpu() -> String {
-    output("sysctl", &["-n", "machdep.cpu.brand_string"])
-        .ok()
-        .or_else(|| {
-            fs::read_to_string("/proc/cpuinfo")
-                .ok()?
-                .lines()
-                .find_map(|line| {
-                    line.strip_prefix("model name")
-                        .and_then(|rest| rest.split(':').nth(1))
-                        .map(|name| name.trim().to_string())
-                })
-        })
-        .unwrap_or_else(|| "unknown".to_string())
-}
-
-fn strata_binary() -> Result<PathBuf, Box<dyn Error>> {
-    let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-    let mut args = vec!["build", "-q", "-p", "strata-server", "--bin", "strata"];
-    if !cfg!(debug_assertions) {
-        args.push("--release");
-    }
-    output(&cargo, &args)?;
-    let examples = env::current_exe()?;
-    Ok(examples
-        .parent()
-        .and_then(Path::parent)
-        .ok_or("unexpected example location")?
-        .join("strata"))
-}
-
-fn spawn(binary: &Path, dir: &Path, id: NodeId) -> Result<Child, Box<dyn Error>> {
-    let data = dir.join(format!("node-{id}"));
-    Ok(Command::new(binary)
-        .arg("serve")
-        .env("STRATA_NODE_ID", id.to_string())
-        .env("STRATA_CLIENT_ADDR", CLIENT_ADDRS[id as usize - 1])
-        .env("STRATA_PEERS", PEERS)
-        .env("STRATA_DATA_DIR", &data)
-        .stderr(File::create(dir.join(format!("node-{id}.log")))?)
-        .spawn()?)
-}
 
 async fn first_committed_write(round: u64, killed: NodeId) -> Instant {
     loop {
@@ -117,7 +64,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let dir = tempfile::tempdir()?;
     let mut children = BTreeMap::new();
     for id in 1..=3 {
-        children.insert(id, spawn(&binary, dir.path(), id)?);
+        children.insert(id, spawn(&binary, dir.path(), id, "on")?);
     }
     let workload = Workload::new(
         (1..=3)
@@ -144,7 +91,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         child.wait()?;
         let recovered_at = first_committed_write(round, leader).await;
         recovery_ms.push((recovered_at - killed_at).as_secs_f64() * 1000.0);
-        children.insert(leader, spawn(&binary, dir.path(), leader)?);
+        children.insert(leader, spawn(&binary, dir.path(), leader, "on")?);
         println!(
             "kill {round}: leader {leader}, recovered in {:.1} ms",
             recovery_ms[recovery_ms.len() - 1]
