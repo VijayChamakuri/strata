@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::io;
+use std::iter;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
@@ -47,6 +48,7 @@ pub struct ClusterConfig {
     pub peers: Vec<Member>,
     pub data_dir: PathBuf,
     pub raft: RaftConfig,
+    pub group_commit: bool,
 }
 
 struct NodeLoop {
@@ -60,7 +62,9 @@ struct NodeLoop {
     opened: bool,
     snapshots_installed: u64,
     next_read: u64,
-    puts: BTreeMap<(u64, u64), oneshot::Sender<PutResponse>>,
+    group_commit: bool,
+    proposals: Vec<(Vec<u8>, oneshot::Sender<PutResponse>)>,
+    puts: BTreeMap<u64, (Vec<u8>, oneshot::Sender<PutResponse>)>,
     reads: BTreeMap<u64, (Vec<u8>, oneshot::Sender<GetResponse>)>,
     ready: Vec<(u64, Vec<u8>, oneshot::Sender<GetResponse>)>,
     change: Option<(Vec<NodeId>, oneshot::Sender<MembershipResponse>)>,
@@ -75,11 +79,21 @@ impl NodeLoop {
                 next_tick = self.clock.now_ms() + TICK_MS;
             }
             let wait = next_tick.saturating_sub(self.clock.now_ms());
-            match events.recv_timeout(Duration::from_millis(wait)) {
-                Ok(Event::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
-                Ok(event) => self.handle(event)?,
-                Err(RecvTimeoutError::Timeout) => {}
+            let first = match events.recv_timeout(Duration::from_millis(wait)) {
+                Ok(event) => Some(event),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            };
+            for event in first
+                .into_iter()
+                .chain(iter::from_fn(|| events.try_recv().ok()))
+            {
+                if matches!(event, Event::Stop) {
+                    return Ok(());
+                }
+                self.handle(event)?;
             }
+            self.propose()?;
             while let Some(envelope) = self.network.recv() {
                 let message = RaftMessage::decode(envelope.payload.as_slice())?;
                 self.step(Input::Message {
@@ -115,16 +129,9 @@ impl NodeLoop {
                     })),
                     now_ms: unix_ms(),
                 };
-                match self.step(Input::Propose(command.encode_to_vec()))? {
-                    Some(hint) => {
-                        let _ = reply.send(PutResponse {
-                            ok: false,
-                            leader_hint: hint,
-                        });
-                    }
-                    None => {
-                        self.puts.insert((request.client_id, request.op_id), reply);
-                    }
+                self.proposals.push((command.encode_to_vec(), reply));
+                if !self.group_commit {
+                    self.propose()?;
                 }
             }
             Event::Get(request, reply) => {
@@ -173,6 +180,28 @@ impl NodeLoop {
         Ok(())
     }
 
+    fn propose(&mut self) -> io::Result<()> {
+        if self.proposals.is_empty() {
+            return Ok(());
+        }
+        let (batch, replies): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.proposals).into_iter().unzip();
+        if let Some(hint) = self.step(Input::Propose(batch.clone()))? {
+            for reply in replies {
+                let _ = reply.send(PutResponse {
+                    ok: false,
+                    leader_hint: hint,
+                });
+            }
+            return Ok(());
+        }
+        let first = self.raft.last_index() + 1 - batch.len() as u64;
+        for (index, proposal) in (first..).zip(batch.into_iter().zip(replies)) {
+            self.puts.insert(index, proposal);
+        }
+        Ok(())
+    }
+
     fn step(&mut self, input: Input) -> io::Result<Option<u64>> {
         let outputs = self.raft.step(self.clock.now_ms(), input)?;
         let mut refused = None;
@@ -187,8 +216,9 @@ impl NodeLoop {
                 Output::Apply { index, data } => {
                     self.machine.apply(index, &data)?;
                     self.applied = index;
-                    let command = Command::decode(data.as_slice())?;
-                    if let Some(reply) = self.puts.remove(&(command.client_id, command.op_id)) {
+                    if let Some((proposed, reply)) = self.puts.remove(&index)
+                        && proposed == data
+                    {
                         let _ = reply.send(PutResponse {
                             ok: true,
                             leader_hint: 0,
@@ -351,6 +381,8 @@ impl ClusterNode {
             opened: false,
             snapshots_installed: 0,
             next_read: 0,
+            group_commit: config.group_commit,
+            proposals: Vec::new(),
             puts: BTreeMap::new(),
             reads: BTreeMap::new(),
             ready: Vec::new(),

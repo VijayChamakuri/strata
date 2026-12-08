@@ -51,6 +51,13 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     };
     let data_dir = env_or("STRATA_DATA_DIR", DEFAULT_DATA_DIR);
     let fsync: FsyncPolicy = env_or("STRATA_FSYNC", "always").parse()?;
+    let group_commit = match env_or("STRATA_GROUP_COMMIT", "on").as_str() {
+        "on" => true,
+        "off" => false,
+        other => {
+            return Err(format!("STRATA_GROUP_COMMIT must be on or off, got {other:?}").into());
+        }
+    };
     let config = LogConfig {
         fsync,
         ..LogConfig::default()
@@ -83,6 +90,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
                 log: config,
                 ..RaftConfig::default()
             },
+            group_commit,
         };
         ClusterNode::start(config, client, peer)?.wait().await?;
         return Ok(());

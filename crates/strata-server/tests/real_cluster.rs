@@ -29,6 +29,7 @@ async fn start(slot: &Slot, peers: &[Member]) -> ClusterNode {
             snapshot_every: 50,
             ..RaftConfig::default()
         },
+        group_commit: true,
     };
     let client = TcpListener::bind(slot.client).await.unwrap();
     let peer = TcpListener::bind(slot.peer).await.unwrap();

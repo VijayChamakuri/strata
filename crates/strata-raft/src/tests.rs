@@ -160,12 +160,12 @@ fn hard_state_survives_reopen() {
 fn proposal_on_follower_returns_not_leader() {
     let mut node = open(1, SimDisk::default());
     assert_eq!(
-        node.step(0, Input::Propose(b"x".to_vec())).unwrap(),
+        node.step(0, Input::Propose(vec![b"x".to_vec()])).unwrap(),
         vec![Output::NotLeader { leader: None }]
     );
     node.step(1, append(1, 2, (0, 0), &[], 0)).unwrap();
     assert_eq!(
-        node.step(2, Input::Propose(b"x".to_vec())).unwrap(),
+        node.step(2, Input::Propose(vec![b"x".to_vec()])).unwrap(),
         vec![Output::NotLeader { leader: Some(2) }]
     );
 }
@@ -213,7 +213,7 @@ fn append_entries_are_capped() {
     node.step(deadline, message(2, vote_response(1, true)))
         .unwrap();
     for i in 0..5 {
-        node.step(deadline, Input::Propose(vec![i])).unwrap();
+        node.step(deadline, Input::Propose(vec![vec![i]])).unwrap();
     }
     let outputs = node.step(deadline + 100, Input::Tick).unwrap();
     let Some(Output::Send {
@@ -310,7 +310,9 @@ fn lagging_follower_receives_install_snapshot() {
     let mut leader = elected_leader();
     let now = leader.election_deadline;
     for value in ["a", "b", "c"] {
-        leader.step(now, Input::Propose(value.into())).unwrap();
+        leader
+            .step(now, Input::Propose(vec![value.into()]))
+            .unwrap();
     }
     leader
         .step(now, message(2, append_response(1, true, 4)))
@@ -534,4 +536,55 @@ fn read_index_waits_for_a_heartbeat_round_and_refuses_on_a_follower() {
         follower.step(0, Input::Read(8)).unwrap(),
         vec![Output::NotLeader { leader: None }]
     );
+}
+
+fn appends(outputs: &[Output]) -> Vec<(NodeId, usize)> {
+    outputs
+        .iter()
+        .filter_map(|output| match output {
+            Output::Send {
+                to,
+                message:
+                    RaftMessage {
+                        message: Some(Message::AppendEntries(append)),
+                    },
+            } => Some((*to, append.entries.len())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn leader_writes_a_ready_batch_with_one_sync_and_commits_it_only_on_a_majority() {
+    let mut leader = elected_leader();
+    let now = leader.election_deadline;
+    let before = leader.disk_mut().syncs();
+    let batch = vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()];
+    let outputs = leader.step(now, Input::Propose(batch)).unwrap();
+    assert_eq!(leader.disk_mut().syncs() - before, 1);
+    assert_eq!(appends(&outputs), [(2, 4), (3, 4)]);
+    assert_eq!(outputs.len(), 2);
+    assert_eq!(leader.commit_index(), 0);
+    let outputs = leader.step(now, ack(2, 4)).unwrap();
+    assert_eq!(
+        outputs,
+        [apply(1, ""), apply(2, "a"), apply(3, "b"), apply(4, "c")]
+    );
+    let mut disk = leader.into_disk();
+    disk.crash();
+    assert_eq!(open(1, disk).log_terms(), [1, 1, 1, 1]);
+}
+
+#[test]
+fn follower_syncs_once_per_append_entries_before_acknowledging() {
+    let mut follower = open(2, SimDisk::default());
+    follower.step(0, append(1, 1, (0, 0), &[], 0)).unwrap();
+    let before = follower.disk_mut().syncs();
+    let entries = [(1, "a"), (1, "b"), (1, "c")];
+    let outputs = follower.step(1, append(1, 1, (0, 0), &entries, 0)).unwrap();
+    assert_eq!(follower.disk_mut().syncs() - before, 1);
+    assert_eq!(outputs, [sent(1, append_response(1, true, 3))]);
+    let mut disk = follower.into_disk();
+    disk.crash();
+    assert_eq!(open(2, disk).log_terms(), [1, 1, 1]);
 }

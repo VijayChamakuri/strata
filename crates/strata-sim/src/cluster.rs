@@ -578,7 +578,7 @@ impl Simulation {
                     now_ms: now,
                     ..command.clone()
                 };
-                Input::Propose(stamped.encode_to_vec())
+                Input::Propose(vec![stamped.encode_to_vec()])
             }
             Request::Get { read, ready, .. } => {
                 self.next_read += 1;
