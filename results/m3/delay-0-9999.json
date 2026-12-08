@@ -1,0 +1,44 @@
+{
+  "arch": "aarch64",
+  "checker": {
+    "ok": 10000,
+    "unknown": 0,
+    "violation": 0
+  },
+  "command": [
+    "target/release/examples/run_seeds",
+    "--profile",
+    "delay",
+    "--from",
+    "0",
+    "--count",
+    "10000",
+    "--millis",
+    "5000",
+    "--out",
+    "results/m3/delay-0-9999.json"
+  ],
+  "crashes": 0,
+  "first_leader_virtual_ms": {
+    "max": 685,
+    "median": 207,
+    "min": 152,
+    "p99": 424,
+    "runs_measured": 10000
+  },
+  "git_dirty": false,
+  "git_sha": "b198ccca5c853ebe9712a5268954a8acb06010c1",
+  "messages_dropped": 0,
+  "messages_duplicated": 0,
+  "ops_completed": 2803571,
+  "ops_indeterminate": 75,
+  "os": "macos",
+  "partitions": 0,
+  "profile": "delay",
+  "runs": 10000,
+  "seed_count": 10000,
+  "seed_from": 0,
+  "violation_count": 0,
+  "violations": [],
+  "virtual_millis_per_run": 5000
+}
