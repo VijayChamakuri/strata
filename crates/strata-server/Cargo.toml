@@ -10,8 +10,8 @@ path = "src/main.rs"
 
 [dependencies]
 prost.workspace = true
+strata-broker.workspace = true
 strata-core.workspace = true
-strata-kv.workspace = true
 strata-log.workspace = true
 strata-proto.workspace = true
 strata-raft.workspace = true

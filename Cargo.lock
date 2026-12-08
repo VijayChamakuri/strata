@@ -777,6 +777,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "strata-broker"
+version = "0.0.0"
+dependencies = [
+ "crc32c",
+ "prost",
+ "strata-core",
+ "strata-kv",
+ "strata-log",
+ "strata-proto",
+ "strata-sim",
+]
+
+[[package]]
 name = "strata-check"
 version = "0.0.0"
 
@@ -833,9 +846,9 @@ version = "0.0.0"
 dependencies = [
  "prost",
  "serde_json",
+ "strata-broker",
  "strata-check",
  "strata-core",
- "strata-kv",
  "strata-log",
  "strata-proto",
  "strata-raft",
@@ -850,9 +863,9 @@ version = "0.0.0"
 dependencies = [
  "prost",
  "serde_json",
+ "strata-broker",
  "strata-check",
  "strata-core",
- "strata-kv",
  "strata-proto",
  "strata-raft",
 ]

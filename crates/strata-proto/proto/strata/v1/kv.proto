@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package strata.v1;
 
+import "strata/v1/broker.proto";
+
 message Put {
   bytes key = 1;
   bytes value = 2;
@@ -12,7 +14,10 @@ message Command {
   uint64 op_id = 2;
   oneof op {
     Put put = 3;
+    CreateTopic create_topic = 4;
+    Produce produce = 5;
   }
+  uint64 now_ms = 10;
 }
 
 message KvPair {

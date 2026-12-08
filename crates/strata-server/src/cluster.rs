@@ -4,16 +4,17 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use prost::Message;
-use strata_core::{Clock, Network, NodeId};
-use strata_kv::Kv;
+use strata_broker::{BrokerConfig, Machine};
+use strata_core::{Clock, Disk, Network, NodeId};
 use strata_proto::v1::cluster_client::ClusterClient;
 use strata_proto::v1::cluster_server::{Cluster, ClusterServer};
 use strata_proto::v1::command::Op;
 use strata_proto::v1::node_server::NodeServer;
 use strata_proto::v1::peer_server::PeerServer;
+use strata_proto::v1::raft_message::Message as RaftMessageKind;
 use strata_proto::v1::{
     Command, GetRequest, GetResponse, Member, MembershipRequest, MembershipResponse, Put,
     PutRequest, PutResponse, RaftMessage, StatusRequest, StatusResponse,
@@ -51,7 +52,7 @@ pub struct ClusterConfig {
 struct NodeLoop {
     id: NodeId,
     raft: Raft<FsDisk>,
-    kv: Kv,
+    machine: Machine<FsDisk>,
     network: TcpNetwork,
     clock: SystemClock,
     snapshot_every: u64,
@@ -88,7 +89,7 @@ impl NodeLoop {
             }
             self.settle_requests();
             if self.applied >= self.raft.snapshot_index() + self.snapshot_every {
-                let data = self.kv.snapshot();
+                let data = self.machine.snapshot()?;
                 self.step(Input::Snapshot {
                     index: self.applied,
                     data,
@@ -112,6 +113,7 @@ impl NodeLoop {
                         key: request.key,
                         value: request.value,
                     })),
+                    now_ms: unix_ms(),
                 };
                 match self.step(Input::Propose(command.encode_to_vec()))? {
                     Some(hint) => {
@@ -163,7 +165,7 @@ impl NodeLoop {
                     snapshot_index: self.raft.snapshot_index(),
                     committed_membership: Some(membership.clone()),
                     committed_membership_index: index,
-                    state: self.kv.snapshot(),
+                    state: self.machine.state(),
                     snapshots_installed: self.snapshots_installed,
                 });
             }
@@ -176,9 +178,14 @@ impl NodeLoop {
         let mut refused = None;
         for output in outputs {
             match output {
-                Output::Send { to, message } => self.network.send(to, message.encode_to_vec()),
+                Output::Send { to, mut message } => {
+                    if let Some(RaftMessageKind::InstallSnapshot(install)) = &mut message.message {
+                        install.data = self.machine.ship(&install.data)?;
+                    }
+                    self.network.send(to, message.encode_to_vec())
+                }
                 Output::Apply { index, data } => {
-                    self.kv.apply(&data)?;
+                    self.machine.apply(index, &data)?;
                     self.applied = index;
                     let command = Command::decode(data.as_slice())?;
                     if let Some(reply) = self.puts.remove(&(command.client_id, command.op_id)) {
@@ -189,7 +196,7 @@ impl NodeLoop {
                     }
                 }
                 Output::Restore { index, data } => {
-                    self.kv = Kv::restore(&data)?;
+                    self.machine.restore(&data)?;
                     self.applied = index;
                     if self.opened {
                         self.snapshots_installed += 1;
@@ -216,7 +223,7 @@ impl NodeLoop {
                 self.ready.push((index, key, reply));
                 continue;
             }
-            let value = self.kv.get(&key).cloned();
+            let value = self.machine.kv().get(&key).cloned();
             let _ = reply.send(GetResponse {
                 ok: true,
                 leader_hint: 0,
@@ -255,6 +262,12 @@ impl NodeLoop {
             });
         }
     }
+}
+
+fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
 }
 
 struct ClusterService {
@@ -317,12 +330,12 @@ impl ClusterNode {
         } else {
             Vec::new()
         };
-        let raft = Raft::open(
-            config.id,
-            voters,
-            FsDisk::open(&config.data_dir)?,
-            config.raft,
-        )?;
+        let disk = FsDisk::open(&config.data_dir)?;
+        let broker = BrokerConfig {
+            log: config.raft.log,
+        };
+        let machine = Machine::new(disk.scoped("topics")?, broker);
+        let raft = Raft::open(config.id, voters, disk, config.raft)?;
         let (events_tx, events) = mpsc::channel();
         let (inbound_tx, inbound) = mpsc::channel();
         let mut network = TcpNetwork::new(config.id, inbound, tokio::runtime::Handle::current());
@@ -330,7 +343,7 @@ impl ClusterNode {
         let node = NodeLoop {
             id: config.id,
             raft,
-            kv: Kv::default(),
+            machine,
             network,
             clock: SystemClock::default(),
             snapshot_every: config.raft.snapshot_every,

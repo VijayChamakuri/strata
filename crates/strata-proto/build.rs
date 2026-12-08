@@ -7,6 +7,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "proto/strata/v1/node.proto",
             "proto/strata/v1/log.proto",
             "proto/strata/v1/raft.proto",
+            "proto/strata/v1/broker.proto",
             "proto/strata/v1/kv.proto",
             "proto/strata/v1/cluster.proto",
         ],

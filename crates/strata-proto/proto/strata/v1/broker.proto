@@ -1,0 +1,56 @@
+syntax = "proto3";
+
+package strata.v1;
+
+message CreateTopic {
+  string name = 1;
+  uint32 partitions = 2;
+  bool compact = 3;
+}
+
+message Produce {
+  string topic = 1;
+  optional uint32 partition = 2;
+  bytes key = 3;
+  repeated bytes values = 4;
+}
+
+message Fetch {
+  string topic = 1;
+  uint32 partition = 2;
+  uint64 offset = 3;
+  uint32 max = 4;
+}
+
+message TopicRecord {
+  uint64 offset = 1;
+  uint64 raft_index = 2;
+  uint64 time_ms = 3;
+  bytes key = 4;
+  bytes value = 5;
+}
+
+message Reply {
+  bool ok = 1;
+  uint64 leader_hint = 2;
+  string error = 3;
+  uint32 partition = 4;
+  uint64 offset = 5;
+  repeated TopicRecord records = 9;
+}
+
+message PartitionState {
+  uint64 next_offset = 1;
+  repeated TopicRecord records = 2;
+}
+
+message TopicState {
+  string name = 1;
+  bool compact = 2;
+  repeated PartitionState partitions = 3;
+}
+
+message MachineSnapshot {
+  bytes kv = 1;
+  repeated TopicState topics = 2;
+}

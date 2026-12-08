@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
+use std::io;
 use std::str::FromStr;
 
 use prost::Message;
+use strata_broker::{BrokerConfig, Machine};
 use strata_check::{Kind, Operation, Outcome};
-use strata_core::{Network, NodeId, SplitMix64};
-use strata_kv::Kv;
+use strata_core::{Disk, Network, NodeId, SplitMix64};
 use strata_proto::v1::command::Op;
 use strata_proto::v1::raft_message::Message as RaftMessageKind;
 use strata_proto::v1::{Command, Member, Membership, Put, RaftMessage};
@@ -133,12 +134,12 @@ struct Node {
     parked: Option<SimDisk>,
     restart_at: u64,
     crash_by: Option<u64>,
-    kv: Kv,
+    machine: Machine<SimDisk>,
     applied: u64,
 }
 
 enum Request {
-    Put(Vec<u8>),
+    Put(Command),
     Get {
         key: Vec<u8>,
         read: u64,
@@ -180,7 +181,7 @@ pub struct Simulation {
     committed_configs: BTreeMap<u64, Membership>,
     max_commit: u64,
     canonical: Vec<Vec<u8>>,
-    reference: Kv,
+    reference: Machine<SimDisk>,
     states: Vec<Vec<u8>>,
     history: Vec<Operation>,
     seen_ops: BTreeSet<(u64, u64)>,
@@ -209,6 +210,7 @@ impl Simulation {
                 Node {
                     id,
                     endpoint: network.endpoint(id),
+                    machine: machine(&disk),
                     raft: Some(
                         Raft::open(id, initial_voters(id), disk, raft_config)
                             .expect("open an empty SimDisk"),
@@ -216,7 +218,6 @@ impl Simulation {
                     parked: None,
                     restart_at: 0,
                     crash_by: None,
-                    kv: Kv::default(),
                     applied: 0,
                 }
             })
@@ -246,7 +247,7 @@ impl Simulation {
             committed_configs: BTreeMap::new(),
             max_commit: 0,
             canonical: Vec::new(),
-            reference: Kv::default(),
+            reference: machine(&SimDisk::default()),
             states: Vec::new(),
             history: Vec::new(),
             seen_ops: BTreeSet::new(),
@@ -522,11 +523,11 @@ impl Simulation {
                 continue;
             };
             let id = node.id;
+            node.machine = machine(&disk);
             let raft = Raft::open(id, initial_voters(id), disk, self.raft_config)
                 .map_err(|err| self.violation(now, "recovery", format!("node {id}: {err}")))?;
             let node = &mut self.nodes[i];
             node.raft = Some(raft);
-            node.kv = Kv::default();
             node.applied = 0;
             self.network.set_down(id, false);
             self.changed = true;
@@ -559,7 +560,7 @@ impl Simulation {
                 && self.nodes[i].raft.is_some()
                 && self.nodes[i].applied >= *index
             {
-                let value = self.nodes[i].kv.get(key).cloned();
+                let value = self.nodes[i].machine.kv().get(key).cloned();
                 self.complete(now, c, Some(value));
             }
             return Ok(());
@@ -572,7 +573,13 @@ impl Simulation {
         let pending = client.pending.as_mut().expect("started above");
         pending.accepted_by = Some(target);
         let input = match &mut pending.request {
-            Request::Put(command) => Input::Propose(command.clone()),
+            Request::Put(command) => {
+                let stamped = Command {
+                    now_ms: now,
+                    ..command.clone()
+                };
+                Input::Propose(stamped.encode_to_vec())
+            }
             Request::Get { read, ready, .. } => {
                 self.next_read += 1;
                 *read = self.next_read;
@@ -647,8 +654,9 @@ impl Simulation {
                 client_id: id,
                 op_id,
                 op: Some(Op::Put(put)),
+                now_ms: 0,
             };
-            (Request::Put(command.encode_to_vec()), Kind::Put(value))
+            (Request::Put(command), Kind::Put(value))
         } else {
             let request = Request::Get {
                 key: key.clone(),
@@ -683,20 +691,23 @@ impl Simulation {
         };
         let outputs = match raft.step(now, input) {
             Ok(outputs) => outputs,
-            Err(_) if self.nodes[i].crash_by.is_some() => {
-                self.crash(now, i);
-                return Ok(None);
-            }
-            Err(err) => return Err(self.violation(now, "disk", err)),
+            Err(err) => return self.disk_error(now, i, err).map(|()| None),
         };
         self.changed |= !is_tick || !outputs.is_empty();
         let id = self.nodes[i].id;
         let mut not_leader = None;
         for output in outputs {
+            if self.nodes[i].raft.is_none() {
+                return Ok(None);
+            }
             match output {
-                Output::Send { to, message } => {
-                    if let Some(RaftMessageKind::InstallSnapshot(_)) = message.message {
+                Output::Send { to, mut message } => {
+                    if let Some(RaftMessageKind::InstallSnapshot(install)) = &mut message.message {
                         self.stats.install_snapshots += 1;
+                        match self.nodes[i].machine.ship(&install.data) {
+                            Ok(data) => install.data = data,
+                            Err(err) => return self.disk_error(now, i, err).map(|()| None),
+                        }
                     }
                     let bytes = message.encode_to_vec();
                     self.record(now, id, SEND, &[&to.to_le_bytes(), &bytes]);
@@ -709,32 +720,43 @@ impl Simulation {
                 Output::ReadReady { id, index } => self.read_ready(i, id, index),
             }
         }
-        let node = &self.nodes[i];
+        let node = &mut self.nodes[i];
         if let Some(raft) = &node.raft
             && node.applied >= raft.snapshot_index() + self.raft_config.snapshot_every
         {
-            let input = Input::Snapshot {
-                index: node.applied,
-                data: node.kv.snapshot(),
+            let index = node.applied;
+            let data = match node.machine.snapshot() {
+                Ok(data) => data,
+                Err(err) => return self.disk_error(now, i, err).map(|()| None),
             };
             self.stats.snapshots += 1;
-            self.step(now, i, input)?;
+            self.step(now, i, Input::Snapshot { index, data })?;
         }
         Ok(not_leader)
+    }
+
+    fn disk_error(&mut self, now: u64, i: usize, err: io::Error) -> Result<(), String> {
+        if self.nodes[i].crash_by.is_none() {
+            return Err(self.violation(now, "disk", err));
+        }
+        self.crash(now, i);
+        Ok(())
     }
 
     fn restore(&mut self, now: u64, i: usize, index: u64, data: &[u8]) -> Result<(), String> {
         let id = self.nodes[i].id;
         self.record(now, id, RESTORE, &[&index.to_le_bytes()]);
         let node = &mut self.nodes[i];
-        node.kv = Kv::restore(data).expect("snapshot data is an encoded KvSnapshot");
+        if let Err(err) = node.machine.restore(data) {
+            return self.disk_error(now, i, err);
+        }
         node.applied = index;
         self.check_state(now, i)
     }
 
     fn check_state(&self, now: u64, i: usize) -> Result<(), String> {
         let node = &self.nodes[i];
-        if self.states.get(node.applied as usize - 1) != Some(&node.kv.snapshot()) {
+        if self.states.get(node.applied as usize - 1) != Some(&node.machine.state()) {
             return Err(self.violation(
                 now,
                 "applied-state",
@@ -775,16 +797,15 @@ impl Simulation {
                     self.stats.duplicates_suppressed += 1;
                 }
                 self.reference
-                    .apply(&data)
-                    .expect("log entries are encoded commands");
-                self.states.push(self.reference.snapshot());
+                    .apply(index, &data)
+                    .expect("the reference disk has no faults");
+                self.states.push(self.reference.state());
                 self.canonical.push(data.clone());
             }
         }
-        self.nodes[i]
-            .kv
-            .apply(&data)
-            .expect("log entries are encoded commands");
+        if let Err(err) = self.nodes[i].machine.apply(index, &data) {
+            return self.disk_error(now, i, err);
+        }
         let command = Command::decode(data.as_slice()).expect("log entries are encoded commands");
         self.nodes[i].applied = index;
         self.check_state(now, i)?;
@@ -952,7 +973,7 @@ impl Simulation {
             .voters;
         for voter in voters {
             let node = &self.nodes[voter.id as usize - 1];
-            if (node.applied, node.kv.snapshot()) != (leader.applied, leader.kv.snapshot()) {
+            if (node.applied, node.machine.state()) != (leader.applied, leader.machine.state()) {
                 return Err(self.violation(
                     end,
                     "liveness",
@@ -973,6 +994,11 @@ fn initial_voters(id: NodeId) -> Vec<Member> {
     } else {
         Vec::new()
     }
+}
+
+fn machine(disk: &SimDisk) -> Machine<SimDisk> {
+    let topics = disk.scoped("topics").expect("SimDisk scopes never fail");
+    Machine::new(topics, BrokerConfig::default())
 }
 
 fn members_of(ids: &[NodeId]) -> Vec<Member> {

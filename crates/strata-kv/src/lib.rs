@@ -82,6 +82,7 @@ mod tests {
                 key: key.into(),
                 value: value.into(),
             })),
+            now_ms: 0,
         }
         .encode_to_vec()
     }
