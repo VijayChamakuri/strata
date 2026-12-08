@@ -37,3 +37,18 @@ fn torn_group_commit_batches_recover_as_torn_tails() {
         }
     }
 }
+
+#[test]
+fn reopened_partition_logs_sync_what_the_old_handle_left_unsynced() {
+    let config = SimConfig {
+        millis: 10_000,
+        profile: Profile::Topics,
+    };
+    for seed in [2, 8, 11, 15, 16] {
+        assert_eq!(
+            Simulation::new(seed, config).run().violation,
+            None,
+            "seed {seed}"
+        );
+    }
+}
