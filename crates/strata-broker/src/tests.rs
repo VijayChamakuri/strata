@@ -38,6 +38,7 @@ fn machine(disk: &SimDisk) -> Machine<SimDisk> {
             segment_bytes: 128,
             ..LogConfig::default()
         },
+        tombstone_ms: 100,
     };
     Machine::new(disk.scoped("topics").unwrap(), config)
 }
@@ -348,4 +349,35 @@ fn group_state_survives_snapshot_and_restore() {
     restored.restore(&snapshot).unwrap();
     assert_eq!(restored.state(), snapshot);
     assert_eq!(committed(&restored, 1), Some(4));
+}
+
+#[test]
+fn compaction_drops_superseded_records_and_expired_tombstones_only_in_compact_topics() {
+    let mut machine = machine(&SimDisk::default());
+    let mut entries = vec![create("s", 1, true), create("t", 1, false)];
+    for topic in ["s", "t"] {
+        entries.extend([
+            produce(topic, Some(0), "a", &["1", "2", "3", "4"]),
+            produce(topic, Some(0), "b", &["x", ""]),
+            produce(topic, Some(0), "a", &["5"]),
+            produce(topic, Some(0), "c", &["1", "2"]),
+            produce(topic, Some(0), "e", &["1", "2"]),
+        ]);
+    }
+    apply_all(&mut machine, &entries);
+    machine.compact(5).unwrap();
+    let offsets = |m: &Machine<SimDisk>, topic| -> Vec<u64> {
+        contents(m, topic, 0)
+            .iter()
+            .map(|(offset, _)| *offset)
+            .collect()
+    };
+    assert_eq!(offsets(&machine, "s"), [5, 6, 8, 9, 10]);
+    assert_eq!(offsets(&machine, "t"), (0..11).collect::<Vec<_>>());
+    machine.compact(105).unwrap();
+    assert_eq!(offsets(&machine, "s"), [6, 8, 9, 10]);
+    let reply = machine
+        .apply(13, &produce("s", Some(0), "d", &["1"]))
+        .unwrap();
+    assert_eq!(reply.offset, 11);
 }

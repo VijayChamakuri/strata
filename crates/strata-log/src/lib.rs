@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::str::FromStr;
 
@@ -5,6 +6,7 @@ use strata_core::Disk;
 
 const HEADER_BYTES: u64 = 16;
 const SEGMENT_SUFFIX: &str = ".log";
+const COMPACT_SUFFIX: &str = ".compact";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum FsyncPolicy {
@@ -110,6 +112,9 @@ fn parse_frame(data: &[u8], position: usize) -> Frame {
 
 impl<D: Disk> Log<D> {
     pub fn open(mut disk: D, config: LogConfig) -> io::Result<Self> {
+        for stray in disk.list()?.iter().filter(|n| n.ends_with(COMPACT_SUFFIX)) {
+            disk.remove(stray)?;
+        }
         let mut names: Vec<String> = disk
             .list()?
             .into_iter()
@@ -234,6 +239,60 @@ impl<D: Disk> Log<D> {
             segment.dirty = false;
         }
         self.failed = false;
+        Ok(())
+    }
+
+    pub fn compact(
+        &mut self,
+        mut classify: impl FnMut(&[u8]) -> (Vec<u8>, bool),
+    ) -> io::Result<()> {
+        let mut newest = BTreeMap::new();
+        let mut removable = BTreeSet::new();
+        for (offset, payload) in self.read(0, usize::MAX)? {
+            let (key, expired) = classify(&payload);
+            newest.insert(key, offset);
+            if expired {
+                removable.insert(offset);
+            }
+        }
+        let keep: BTreeSet<u64> = newest
+            .into_values()
+            .filter(|offset| !removable.contains(offset))
+            .collect();
+        for segment in 0..self.segments.len().saturating_sub(1) {
+            let start = self.index.partition_point(|e| e.segment < segment);
+            let end = self.index.partition_point(|e| e.segment <= segment);
+            if self.index[start..end]
+                .iter()
+                .all(|e| keep.contains(&e.offset))
+            {
+                continue;
+            }
+            let name = self.segments[segment].name.clone();
+            let mut data = Vec::new();
+            let mut kept = Vec::new();
+            for entry in self.index[start..end]
+                .iter()
+                .filter(|e| keep.contains(&e.offset))
+            {
+                let frame_bytes = HEADER_BYTES as usize + entry.len as usize;
+                let frame = self.disk.read_at(&name, entry.position, frame_bytes)?;
+                kept.push(Entry {
+                    position: data.len() as u64,
+                    ..*entry
+                });
+                data.extend_from_slice(&frame);
+            }
+            let temp = format!("{name}{COMPACT_SUFFIX}");
+            self.failed = true;
+            self.disk.append(&temp, &data)?;
+            self.disk.sync(&temp)?;
+            self.disk.rename(&temp, &name)?;
+            self.failed = false;
+            self.segments[segment].size = data.len() as u64;
+            self.segments[segment].dirty = false;
+            self.index.splice(start..end, kept);
+        }
         Ok(())
     }
 

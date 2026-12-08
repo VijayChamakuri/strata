@@ -17,9 +17,19 @@ mod groups;
 #[cfg(test)]
 mod tests;
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct BrokerConfig {
     pub log: LogConfig,
+    pub tombstone_ms: u64,
+}
+
+impl Default for BrokerConfig {
+    fn default() -> Self {
+        Self {
+            log: LogConfig::default(),
+            tombstone_ms: 24 * 60 * 60 * 1000,
+        }
+    }
 }
 
 struct Partition<D: Disk> {
@@ -302,6 +312,24 @@ impl<D: Disk> Machine<D> {
             }
         }
         Ok(self.state())
+    }
+
+    pub fn compact(&mut self, now: u64) -> io::Result<()> {
+        let (fsync, delay) = (self.config.log.fsync, self.config.tombstone_ms);
+        for topic in self.topics.values_mut().filter(|t| t.compact) {
+            for partition in &mut topic.partitions {
+                if fsync == FsyncPolicy::Always {
+                    partition.log.sync()?;
+                }
+                partition.log.compact(|payload| {
+                    let record =
+                        TopicRecord::decode(payload).expect("partitions hold encoded records");
+                    let expired = record.value.is_empty() && record.time_ms + delay <= now;
+                    (record.key, expired)
+                })?;
+            }
+        }
+        Ok(())
     }
 
     pub fn ship(&self, snapshot: &[u8]) -> io::Result<Vec<u8>> {

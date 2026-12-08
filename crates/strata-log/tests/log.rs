@@ -302,3 +302,109 @@ fn reset_starts_an_empty_log_at_a_new_base() {
     assert_eq!((log.first_offset(), log.next_offset()), (100, 101));
     assert_eq!(read_all(&log), vec![(100, b"x".to_vec())]);
 }
+
+fn keyed(records: &[(&str, &str)]) -> Log<SimDisk> {
+    let mut log = Log::open(SimDisk::default(), config(FsyncPolicy::Always)).unwrap();
+    for (key, value) in records {
+        log.append(format!("{key}={value}").as_bytes()).unwrap();
+    }
+    log
+}
+
+fn classify(expired: bool) -> impl FnMut(&[u8]) -> (Vec<u8>, bool) {
+    move |payload| {
+        let text = String::from_utf8(payload.to_vec()).unwrap();
+        let (key, value) = text.split_once('=').unwrap();
+        (key.as_bytes().to_vec(), expired && value.is_empty())
+    }
+}
+
+fn texts(log: &Log<SimDisk>) -> Vec<(u64, String)> {
+    read_all(log)
+        .into_iter()
+        .map(|(offset, payload)| (offset, String::from_utf8(payload).unwrap()))
+        .collect()
+}
+
+const UPDATES: [(&str, &str); 12] = [
+    ("a", "1"),
+    ("b", "1"),
+    ("a", "2"),
+    ("c", "1"),
+    ("b", ""),
+    ("a", "3"),
+    ("d", "1"),
+    ("c", "2"),
+    ("e", "1"),
+    ("e", "2"),
+    ("e", "3"),
+    ("e", "4"),
+];
+
+fn record(offset: u64, text: &str) -> (u64, String) {
+    (offset, text.to_string())
+}
+
+#[test]
+fn compaction_keeps_the_newest_record_per_key_at_its_offset_in_closed_segments() {
+    let mut log = keyed(&UPDATES);
+    log.compact(classify(false)).unwrap();
+    let expected = vec![
+        record(4, "b="),
+        record(5, "a=3"),
+        record(6, "d=1"),
+        record(7, "c=2"),
+        record(9, "e=2"),
+        record(10, "e=3"),
+        record(11, "e=4"),
+    ];
+    assert_eq!(texts(&log), expected);
+    let mut log = Log::open(log.into_disk(), config(FsyncPolicy::Always)).unwrap();
+    assert_eq!(texts(&log), expected);
+    assert_eq!(log.append(b"f=1").unwrap(), 12);
+}
+
+#[test]
+fn tombstones_stay_until_the_caller_says_their_delay_passed() {
+    let mut log = keyed(&UPDATES);
+    log.compact(classify(false)).unwrap();
+    assert!(texts(&log).contains(&record(4, "b=")));
+    log.compact(classify(true)).unwrap();
+    assert!(!texts(&log).contains(&record(4, "b=")));
+}
+
+#[test]
+fn power_cut_at_any_step_of_compaction_leaves_the_old_or_the_new_segment() {
+    let original = texts(&keyed(&UPDATES));
+    let mut compacted = keyed(&UPDATES);
+    compacted.compact(classify(false)).unwrap();
+    let compacted = texts(&compacted);
+    let mut synced_but_not_swapped = 0;
+    for ops in 0..12 {
+        let mut log = keyed(&UPDATES);
+        log.disk_mut().fail_after(ops);
+        let _ = log.compact(classify(false));
+        let mut disk = log.into_disk();
+        disk.crash();
+        let names = disk.list().unwrap();
+        synced_but_not_swapped += names.iter().filter(|n| n.ends_with(".compact")).count();
+        let log = Log::open(disk, config(FsyncPolicy::Always)).unwrap();
+        let recovered = texts(&log);
+        assert!(
+            recovered.iter().all(|r| original.contains(r)),
+            "cut after {ops} ops"
+        );
+        assert!(
+            compacted.iter().all(|r| recovered.contains(r)),
+            "cut after {ops} ops"
+        );
+        let disk = log.into_disk();
+        assert!(
+            disk.list()
+                .unwrap()
+                .iter()
+                .all(|n| !n.ends_with(".compact"))
+        );
+    }
+    assert!(synced_but_not_swapped > 0);
+}

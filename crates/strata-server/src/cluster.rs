@@ -108,6 +108,7 @@ impl NodeLoop {
                     index: self.applied,
                     data,
                 })?;
+                self.machine.compact(unix_ms())?;
             }
         }
     }
@@ -363,6 +364,7 @@ impl ClusterNode {
         let disk = FsDisk::open(&config.data_dir)?;
         let broker = BrokerConfig {
             log: config.raft.log,
+            ..BrokerConfig::default()
         };
         let machine = Machine::new(disk.scoped("topics")?, broker);
         let raft = Raft::open(config.id, voters, disk, config.raft)?;
