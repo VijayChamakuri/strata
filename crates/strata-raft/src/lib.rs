@@ -6,8 +6,8 @@ use strata_core::{Disk, NodeId, SplitMix64};
 use strata_log::{Log, LogConfig};
 use strata_proto::v1::raft_message::Message;
 use strata_proto::v1::{
-    AppendEntries, AppendEntriesResponse, Entry, InstallSnapshot, RaftMessage, RequestVote,
-    RequestVoteResponse, SnapshotFile,
+    AppendEntries, AppendEntriesResponse, Entry, InstallSnapshot, Member, Membership, RaftMessage,
+    RequestVote, RequestVoteResponse, SnapshotFile,
 };
 
 #[cfg(test)]
@@ -16,6 +16,7 @@ mod tests;
 const STATE_FILE: &str = "raft-state";
 const STATE_FRAME_BYTES: usize = 20;
 const SNAPSHOT_PREFIX: &str = "snapshot-";
+const RECORD_HEADER: usize = 9;
 
 #[derive(Debug, Clone, Copy)]
 pub struct RaftConfig {
@@ -48,6 +49,7 @@ pub enum Input {
     Message { from: NodeId, message: RaftMessage },
     Propose(Vec<u8>),
     Snapshot { index: u64, data: Vec<u8> },
+    ChangeMembership(Vec<Member>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -56,6 +58,7 @@ pub enum Output {
     Apply { index: u64, data: Vec<u8> },
     Restore { index: u64, data: Vec<u8> },
     NotLeader { leader: Option<NodeId> },
+    ChangeRefused,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -67,17 +70,18 @@ enum Role {
 
 pub struct Raft<D: Disk> {
     id: NodeId,
-    peers: Vec<NodeId>,
     config: RaftConfig,
     log: Log<D>,
     snapshot_index: u64,
     snapshot_term: u64,
     snapshot_data: Vec<u8>,
     terms: Vec<u64>,
+    configs: Vec<(u64, Membership)>,
     term: u64,
     voted_for: Option<NodeId>,
     role: Role,
     leader: Option<NodeId>,
+    leader_seen_at: Option<u64>,
     commit: u64,
     applied: u64,
     election_deadline: u64,
@@ -118,7 +122,7 @@ fn snapshot_name(index: u64) -> String {
     format!("{SNAPSHOT_PREFIX}{index:020}")
 }
 
-fn load_snapshot<D: Disk>(disk: &mut D) -> io::Result<SnapshotFile> {
+fn load_snapshot<D: Disk>(disk: &mut D) -> io::Result<Option<SnapshotFile>> {
     let mut names: Vec<String> = disk
         .list()?
         .into_iter()
@@ -136,7 +140,7 @@ fn load_snapshot<D: Disk>(disk: &mut D) -> io::Result<SnapshotFile> {
         }
         disk.remove(&name)?;
     }
-    Ok(chosen.unwrap_or_default())
+    Ok(chosen)
 }
 
 fn decode_snapshot(data: &[u8]) -> Option<SnapshotFile> {
@@ -151,10 +155,33 @@ fn record_term(record: &[u8]) -> u64 {
     u64::from_le_bytes(record[..8].try_into().unwrap())
 }
 
+fn record_entry(record: &[u8]) -> Entry {
+    Entry {
+        term: record_term(record),
+        data: record[RECORD_HEADER..].to_vec(),
+        config: record[8] == 1,
+    }
+}
+
+fn members(membership: &Membership) -> impl Iterator<Item = NodeId> + '_ {
+    membership
+        .voters
+        .iter()
+        .chain(&membership.old_voters)
+        .map(|member| member.id)
+}
+
+fn quorum(membership: &Membership, has: impl Fn(NodeId) -> bool) -> bool {
+    let majority =
+        |group: &[Member]| group.iter().filter(|member| has(member.id)).count() * 2 > group.len();
+    majority(&membership.voters)
+        && (membership.old_voters.is_empty() || majority(&membership.old_voters))
+}
+
 impl<D: Disk> Raft<D> {
     pub fn open(
         id: NodeId,
-        peers: Vec<NodeId>,
+        voters: Vec<Member>,
         mut disk: D,
         config: RaftConfig,
     ) -> io::Result<Self> {
@@ -167,41 +194,53 @@ impl<D: Disk> Raft<D> {
         let (term, voted_for) = load_hard_state(&mut disk)?;
         let snapshot = load_snapshot(&mut disk)?;
         let mut log = Log::open(disk, config.log)?;
-        let index = snapshot.index;
+        let (index, snapshot_term) = snapshot.as_ref().map_or((0, 0), |s| (s.index, s.term));
         let covered = log.first_offset() <= index
             && index <= log.next_offset()
             && (index == log.first_offset()
                 || log.read(index - 1, 1)?.first().map(|(_, r)| record_term(r))
-                    == Some(snapshot.term));
+                    == Some(snapshot_term));
         if !covered {
             log.reset(index)?;
         }
-        let terms = log
-            .read(index, usize::MAX)?
-            .iter()
-            .map(|(_, record)| record_term(record))
-            .collect();
-        let outputs = if index > 0 {
-            vec![Output::Restore {
+        let base = snapshot.as_ref().map_or(
+            Membership {
+                voters,
+                old_voters: Vec::new(),
+            },
+            |s| s.membership.clone().unwrap_or_default(),
+        );
+        let mut configs = vec![(index, base)];
+        let mut terms = Vec::new();
+        for (offset, record) in log.read(index, usize::MAX)? {
+            let entry = record_entry(&record);
+            if entry.config {
+                configs.push((offset + 1, Membership::decode(entry.data.as_slice())?));
+            }
+            terms.push(entry.term);
+        }
+        let outputs = snapshot
+            .as_ref()
+            .map(|s| Output::Restore {
                 index,
-                data: snapshot.data.clone(),
-            }]
-        } else {
-            Vec::new()
-        };
+                data: s.data.clone(),
+            })
+            .into_iter()
+            .collect();
         Ok(Self {
             id,
-            peers,
             config,
             log,
             snapshot_index: index,
-            snapshot_term: snapshot.term,
-            snapshot_data: snapshot.data,
+            snapshot_term,
+            snapshot_data: snapshot.map(|s| s.data).unwrap_or_default(),
             terms,
+            configs,
             term,
             voted_for,
             role: Role::Follower,
             leader: None,
+            leader_seen_at: None,
             commit: index,
             applied: index,
             election_deadline: 0,
@@ -238,6 +277,18 @@ impl<D: Disk> Raft<D> {
         self.snapshot_term
     }
 
+    pub fn membership(&self) -> &Membership {
+        &self
+            .configs
+            .last()
+            .expect("there is always a base config")
+            .1
+    }
+
+    pub fn committed_membership(&self) -> (u64, &Membership) {
+        self.config_at(self.commit)
+    }
+
     pub fn disk_mut(&mut self) -> &mut D {
         self.log.disk_mut()
     }
@@ -256,9 +307,25 @@ impl<D: Disk> Raft<D> {
             Input::Message { from, message } => self.receive(now, from, message)?,
             Input::Propose(data) => self.propose(data)?,
             Input::Snapshot { index, data } => self.take_snapshot(index, data)?,
+            Input::ChangeMembership(voters) => self.change_membership(voters)?,
         }
         self.apply()?;
         Ok(std::mem::take(&mut self.outputs))
+    }
+
+    fn config_at(&self, index: u64) -> (u64, &Membership) {
+        let (at, membership) = self
+            .configs
+            .iter()
+            .rev()
+            .find(|(at, _)| *at <= index)
+            .expect("the base config is at or below every index");
+        (*at, membership)
+    }
+
+    fn peers(&self) -> Vec<NodeId> {
+        let ids: BTreeSet<NodeId> = members(self.membership()).collect();
+        ids.into_iter().filter(|&id| id != self.id).collect()
     }
 
     fn last_index(&self) -> u64 {
@@ -278,11 +345,27 @@ impl<D: Disk> Raft<D> {
             .expect("the last index is never compacted")
     }
 
-    fn save_snapshot(&mut self, index: u64, term: u64, data: Vec<u8>) -> io::Result<()> {
+    fn persist(&mut self) -> io::Result<()> {
+        let mut payload = self.term.to_le_bytes().to_vec();
+        payload.extend_from_slice(&self.voted_for.unwrap_or(0).to_le_bytes());
+        let mut frame = crc32c::crc32c(&payload).to_le_bytes().to_vec();
+        frame.extend_from_slice(&payload);
+        let disk = self.log.disk_mut();
+        disk.append(STATE_FILE, &frame)?;
+        disk.sync(STATE_FILE)
+    }
+
+    fn save_snapshot(
+        &mut self,
+        index: u64,
+        term: u64,
+        membership: Membership,
+        data: Vec<u8>,
+    ) -> io::Result<()> {
         let payload = SnapshotFile {
             index,
             term,
-            membership: None,
+            membership: Some(membership.clone()),
             data: data.clone(),
         }
         .encode_to_vec();
@@ -297,6 +380,8 @@ impl<D: Disk> Raft<D> {
                 disk.remove(&old)?;
             }
         }
+        self.configs.retain(|(at, _)| *at > index);
+        self.configs.insert(0, (index, membership));
         self.snapshot_index = index;
         self.snapshot_term = term;
         self.snapshot_data = data;
@@ -308,19 +393,10 @@ impl<D: Disk> Raft<D> {
             return Ok(());
         }
         let term = self.term_at(index).expect("applied entries are in the log");
+        let membership = self.config_at(index).1.clone();
         self.terms.drain(..(index - self.snapshot_index) as usize);
-        self.save_snapshot(index, term, data)?;
+        self.save_snapshot(index, term, membership, data)?;
         self.log.truncate_before(index)
-    }
-
-    fn persist(&mut self) -> io::Result<()> {
-        let mut payload = self.term.to_le_bytes().to_vec();
-        payload.extend_from_slice(&self.voted_for.unwrap_or(0).to_le_bytes());
-        let mut frame = crc32c::crc32c(&payload).to_le_bytes().to_vec();
-        frame.extend_from_slice(&payload);
-        let disk = self.log.disk_mut();
-        disk.append(STATE_FILE, &frame)?;
-        disk.sync(STATE_FILE)
     }
 
     fn reset_election_deadline(&mut self, now: u64) {
@@ -337,12 +413,33 @@ impl<D: Disk> Raft<D> {
         });
     }
 
-    fn append_record(&mut self, term: u64, data: &[u8]) -> io::Result<()> {
-        let mut record = term.to_le_bytes().to_vec();
-        record.extend_from_slice(data);
+    fn append_record(&mut self, entry: &Entry) -> io::Result<()> {
+        let mut record = entry.term.to_le_bytes().to_vec();
+        record.push(u8::from(entry.config));
+        record.extend_from_slice(&entry.data);
         self.log.append(&record)?;
-        self.terms.push(term);
+        self.terms.push(entry.term);
+        if entry.config {
+            let membership = Membership::decode(entry.data.as_slice())?;
+            self.configs.push((self.last_index(), membership));
+            if self.role == Role::Leader {
+                let next = self.last_index();
+                for peer in self.peers() {
+                    self.next_index.entry(peer).or_insert(next);
+                    self.match_index.entry(peer).or_insert(0);
+                }
+            }
+        }
         Ok(())
+    }
+
+    fn append_own(&mut self, data: Vec<u8>, config: bool) -> io::Result<()> {
+        let entry = Entry {
+            term: self.term,
+            data,
+            config,
+        };
+        self.append_record(&entry)
     }
 
     fn tick(&mut self, now: u64) -> io::Result<()> {
@@ -351,7 +448,11 @@ impl<D: Disk> Raft<D> {
                 self.broadcast_append(now)?;
             }
         } else if now >= self.election_deadline {
-            self.start_election(now)?;
+            if members(self.committed_membership().1).any(|id| id == self.id) {
+                self.start_election(now)?;
+            } else {
+                self.reset_election_deadline(now);
+            }
         }
         Ok(())
     }
@@ -370,7 +471,7 @@ impl<D: Disk> Raft<D> {
             last_log_index: self.last_index(),
             last_log_term: self.last_term(),
         };
-        for peer in self.peers.clone() {
+        for peer in self.peers() {
             self.send(peer, Message::RequestVote(request));
         }
         Ok(())
@@ -380,14 +481,14 @@ impl<D: Disk> Raft<D> {
         self.role = Role::Leader;
         self.leader = Some(self.id);
         let next = self.last_index() + 1;
-        self.next_index = self.peers.iter().map(|&peer| (peer, next)).collect();
-        self.match_index = self.peers.iter().map(|&peer| (peer, 0)).collect();
-        self.append_record(self.term, &[])?;
+        self.next_index = self.peers().into_iter().map(|peer| (peer, next)).collect();
+        self.match_index = self.peers().into_iter().map(|peer| (peer, 0)).collect();
+        self.append_own(Vec::new(), false)?;
         self.broadcast_append(now)
     }
 
     fn broadcast_append(&mut self, now: u64) -> io::Result<()> {
-        for peer in self.peers.clone() {
+        for peer in self.peers() {
             self.send_append(peer)?;
         }
         self.heartbeat_due = now + self.config.heartbeat_ms;
@@ -402,7 +503,7 @@ impl<D: Disk> Raft<D> {
                 leader_id: self.id,
                 last_index: self.snapshot_index,
                 last_term: self.snapshot_term,
-                membership: None,
+                membership: Some(self.configs[0].1.clone()),
                 data: self.snapshot_data.clone(),
                 read_round: 0,
             };
@@ -412,12 +513,8 @@ impl<D: Disk> Raft<D> {
         let entries = self
             .log
             .read(prev, self.config.max_entries_per_append)?
-            .into_iter()
-            .map(|(_, record)| Entry {
-                term: record_term(&record),
-                data: record[8..].to_vec(),
-                config: false,
-            })
+            .iter()
+            .map(|(_, record)| record_entry(record))
             .collect();
         let message = AppendEntries {
             term: self.term,
@@ -432,19 +529,45 @@ impl<D: Disk> Raft<D> {
         Ok(())
     }
 
-    fn propose(&mut self, data: Vec<u8>) -> io::Result<()> {
+    fn not_leader(&mut self) -> bool {
         if self.role != Role::Leader {
             self.outputs.push(Output::NotLeader {
                 leader: self.leader,
             });
+        }
+        self.role != Role::Leader
+    }
+
+    fn propose(&mut self, data: Vec<u8>) -> io::Result<()> {
+        if self.not_leader() {
             return Ok(());
         }
-        self.append_record(self.term, &data)?;
+        self.append_own(data, false)?;
         #[cfg(feature = "injected-commit-without-majority")]
         {
             self.commit = self.last_index();
         }
-        for peer in self.peers.clone() {
+        for peer in self.peers() {
+            self.send_append(peer)?;
+        }
+        Ok(())
+    }
+
+    fn change_membership(&mut self, voters: Vec<Member>) -> io::Result<()> {
+        if self.not_leader() {
+            return Ok(());
+        }
+        let (latest, current) = self.configs.last().expect("there is always a base config");
+        if !current.old_voters.is_empty() || *latest > self.commit {
+            self.outputs.push(Output::ChangeRefused);
+            return Ok(());
+        }
+        let joint = Membership {
+            voters,
+            old_voters: current.voters.clone(),
+        };
+        self.append_own(joint.encode_to_vec(), true)?;
+        for peer in self.peers() {
             self.send_append(peer)?;
         }
         Ok(())
@@ -461,6 +584,13 @@ impl<D: Disk> Raft<D> {
             Message::AppendEntriesResponse(m) => m.term,
             Message::InstallSnapshot(m) => m.term,
         };
+        let leader_alive = self.role == Role::Leader
+            || self
+                .leader_seen_at
+                .is_some_and(|seen| now < seen + self.config.election_min_ms);
+        if matches!(message, Message::RequestVote(_)) && term > self.term && leader_alive {
+            return Ok(());
+        }
         if term > self.term {
             if self.role == Role::Leader {
                 self.reset_election_deadline(now);
@@ -507,11 +637,18 @@ impl<D: Disk> Raft<D> {
     ) -> io::Result<()> {
         if self.role == Role::Candidate && m.term == self.term && m.vote_granted {
             self.votes.insert(from);
-            if self.votes.len() * 2 > self.peers.len() + 1 {
+            if quorum(self.membership(), |id| self.votes.contains(&id)) {
                 self.become_leader(now)?;
             }
         }
         Ok(())
+    }
+
+    fn follow(&mut self, now: u64, leader: NodeId) {
+        self.role = Role::Follower;
+        self.leader = Some(leader);
+        self.leader_seen_at = Some(now);
+        self.reset_election_deadline(now);
     }
 
     fn handle_append(&mut self, now: u64, from: NodeId, m: AppendEntries) -> io::Result<()> {
@@ -519,9 +656,7 @@ impl<D: Disk> Raft<D> {
             self.send_append_response(from, false, 0);
             return Ok(());
         }
-        self.role = Role::Follower;
-        self.leader = Some(m.leader_id);
-        self.reset_election_deadline(now);
+        self.follow(now, m.leader_id);
         let prev = m.prev_log_index;
         if prev >= self.snapshot_index
             && (prev > self.last_index() || self.term_at(prev) != Some(m.prev_log_term))
@@ -541,8 +676,9 @@ impl<D: Disk> Raft<D> {
                 self.log.truncate_after(index - 1)?;
                 self.terms
                     .truncate((index - self.snapshot_index - 1) as usize);
+                self.configs.retain(|(at, _)| *at < index);
             }
-            self.append_record(entry.term, &entry.data)?;
+            self.append_record(&entry)?;
         }
         self.commit = self.commit.max(m.leader_commit.min(last_new));
         self.send_append_response(from, true, last_new);
@@ -559,18 +695,18 @@ impl<D: Disk> Raft<D> {
             self.send_append_response(from, false, 0);
             return Ok(());
         }
-        self.role = Role::Follower;
-        self.leader = Some(m.leader_id);
-        self.reset_election_deadline(now);
+        self.follow(now, m.leader_id);
         if m.last_index > self.commit {
+            let membership = m.membership.unwrap_or_default();
             if self.term_at(m.last_index) == Some(m.last_term) {
                 self.terms
                     .drain(..(m.last_index - self.snapshot_index) as usize);
-                self.save_snapshot(m.last_index, m.last_term, m.data.clone())?;
+                self.save_snapshot(m.last_index, m.last_term, membership, m.data.clone())?;
                 self.log.truncate_before(m.last_index)?;
             } else {
                 self.terms.clear();
-                self.save_snapshot(m.last_index, m.last_term, m.data.clone())?;
+                self.configs.clear();
+                self.save_snapshot(m.last_index, m.last_term, membership, m.data.clone())?;
                 self.log.reset(m.last_index)?;
             }
             self.commit = m.last_index;
@@ -598,14 +734,16 @@ impl<D: Disk> Raft<D> {
         if self.role != Role::Leader || m.term != self.term {
             return Ok(());
         }
-        let matched = self.match_index[&from];
-        let next = self.next_index[&from];
+        let (Some(&matched), Some(&next)) =
+            (self.match_index.get(&from), self.next_index.get(&from))
+        else {
+            return Ok(());
+        };
         if m.success {
             let matched = matched.max(m.match_index);
             self.match_index.insert(from, matched);
             self.next_index.insert(from, next.max(matched + 1));
-            self.advance_commit();
-            Ok(())
+            self.advance_commit()
         } else {
             self.next_index
                 .insert(from, (matched + 1).max(next.min(m.match_index + 1)));
@@ -613,25 +751,45 @@ impl<D: Disk> Raft<D> {
         }
     }
 
-    fn advance_commit(&mut self) {
+    fn advance_commit(&mut self) -> io::Result<()> {
         for index in (self.commit + 1..=self.last_index()).rev() {
             if self.term_at(index) != Some(self.term) {
                 break;
             }
-            let replicas = 1 + self.match_index.values().filter(|&&m| m >= index).count();
-            if replicas * 2 > self.peers.len() + 1 {
+            let replicated =
+                |id| id == self.id || self.match_index.get(&id).is_some_and(|&m| m >= index);
+            if quorum(self.membership(), replicated) {
                 self.commit = index;
                 break;
             }
         }
+        let (latest, current) = self.configs.last().expect("there is always a base config");
+        if *latest > self.commit {
+            return Ok(());
+        }
+        if !current.old_voters.is_empty() {
+            let new = Membership {
+                voters: current.voters.clone(),
+                old_voters: Vec::new(),
+            };
+            self.append_own(new.encode_to_vec(), true)?;
+            for peer in self.peers() {
+                self.send_append(peer)?;
+            }
+        } else if !members(current).any(|id| id == self.id) {
+            self.role = Role::Follower;
+            self.leader = None;
+        }
+        Ok(())
     }
 
     fn apply(&mut self) -> io::Result<()> {
         let pending = (self.commit - self.applied) as usize;
         for (offset, record) in self.log.read(self.applied, pending)? {
+            let entry = record_entry(&record);
             self.outputs.push(Output::Apply {
                 index: offset + 1,
-                data: record[8..].to_vec(),
+                data: if entry.config { Vec::new() } else { entry.data },
             });
         }
         self.applied = self.commit;

@@ -2,9 +2,17 @@ use strata_sim::SimDisk;
 
 use super::*;
 
+fn voters(ids: &[NodeId]) -> Vec<Member> {
+    ids.iter()
+        .map(|&id| Member {
+            id,
+            addr: String::new(),
+        })
+        .collect()
+}
+
 fn open(id: NodeId, disk: SimDisk) -> Raft<SimDisk> {
-    let peers = [1, 2, 3].into_iter().filter(|&peer| peer != id).collect();
-    Raft::open(id, peers, disk, RaftConfig::default()).unwrap()
+    Raft::open(id, voters(&[1, 2, 3]), disk, RaftConfig::default()).unwrap()
 }
 
 fn message(from: NodeId, message: Message) -> Input {
@@ -87,16 +95,18 @@ fn apply(index: u64, data: &str) -> Output {
 }
 
 #[test]
-fn candidate_with_stale_log_is_refused() {
+fn stale_candidate_is_refused_and_votes_wait_for_a_silent_leader() {
     let mut node = open(1, SimDisk::default());
     node.step(0, append(1, 2, (0, 0), &[(1, "a"), (1, "b")], 0))
         .unwrap();
+    assert!(node.step(1, vote(2, 2, 2, 1)).unwrap().is_empty());
+    assert_eq!(node.term(), 1);
     assert_eq!(
-        node.step(1, vote(2, 3, 1, 1)).unwrap(),
+        node.step(150, vote(2, 3, 1, 1)).unwrap(),
         vec![sent(3, vote_response(2, false))]
     );
     assert_eq!(
-        node.step(2, vote(2, 2, 2, 1)).unwrap(),
+        node.step(151, vote(2, 2, 2, 1)).unwrap(),
         vec![sent(2, vote_response(2, true))]
     );
 }
@@ -189,7 +199,7 @@ fn leader_commits_only_entries_from_its_own_term_by_majority() {
 fn append_entries_are_capped() {
     let mut node = Raft::open(
         1,
-        vec![2],
+        voters(&[1, 2]),
         SimDisk::default(),
         RaftConfig {
             max_entries_per_append: 3,
@@ -220,7 +230,7 @@ fn append_entries_are_capped() {
 
 #[test]
 fn node_id_zero_is_rejected() {
-    let err = Raft::open(0, vec![1], SimDisk::default(), RaftConfig::default())
+    let err = Raft::open(0, voters(&[1]), SimDisk::default(), RaftConfig::default())
         .err()
         .unwrap();
     assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
@@ -327,4 +337,129 @@ fn lagging_follower_receives_install_snapshot() {
     );
     let reopened = open(3, follower.into_disk());
     assert_eq!((reopened.snapshot_index(), reopened.commit_index()), (4, 4));
+}
+
+fn membership(new: &[NodeId], old: &[NodeId]) -> Membership {
+    Membership {
+        voters: voters(new),
+        old_voters: voters(old),
+    }
+}
+
+fn config_entry(term: u64, config: &Membership) -> Entry {
+    Entry {
+        term,
+        data: config.encode_to_vec(),
+        config: true,
+    }
+}
+
+fn ack(from: NodeId, match_index: u64) -> Input {
+    message(from, append_response(1, true, match_index))
+}
+
+#[test]
+fn joint_config_needs_both_majorities_to_commit() {
+    let mut leader = elected_leader();
+    let now = leader.election_deadline;
+    leader.step(now, ack(2, 1)).unwrap();
+    assert_eq!(leader.commit_index(), 1);
+    leader
+        .step(now, Input::ChangeMembership(voters(&[1, 4, 5])))
+        .unwrap();
+    assert_eq!(leader.membership(), &membership(&[1, 4, 5], &[1, 2, 3]));
+    leader.step(now, ack(4, 2)).unwrap();
+    leader.step(now, ack(5, 2)).unwrap();
+    assert_eq!(leader.commit_index(), 1);
+    leader.step(now, ack(2, 2)).unwrap();
+    assert_eq!(leader.commit_index(), 2);
+    assert_eq!(leader.membership(), &membership(&[1, 4, 5], &[]));
+}
+
+#[test]
+fn joint_config_needs_both_majorities_to_elect() {
+    let mut node = open(1, SimDisk::default());
+    let joint = config_entry(1, &membership(&[1, 4, 5], &[1, 2, 3]));
+    let append_joint = message(
+        2,
+        Message::AppendEntries(AppendEntries {
+            term: 1,
+            leader_id: 2,
+            prev_log_index: 0,
+            prev_log_term: 0,
+            entries: vec![joint],
+            leader_commit: 0,
+            read_round: 0,
+        }),
+    );
+    node.step(0, append_joint).unwrap();
+    let deadline = node.election_deadline;
+    let outputs = node.step(deadline, Input::Tick).unwrap();
+    let targets: Vec<NodeId> = outputs
+        .iter()
+        .map(|output| match output {
+            Output::Send { to, .. } => *to,
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    assert_eq!(targets, [2, 3, 4, 5]);
+    node.step(deadline, message(4, vote_response(2, true)))
+        .unwrap();
+    node.step(deadline, message(5, vote_response(2, true)))
+        .unwrap();
+    assert!(!node.is_leader());
+    node.step(deadline, message(2, vote_response(2, true)))
+        .unwrap();
+    assert!(node.is_leader());
+}
+
+#[test]
+fn removed_leader_steps_down_once_the_new_config_commits() {
+    let mut leader = elected_leader();
+    let now = leader.election_deadline;
+    leader.step(now, ack(2, 1)).unwrap();
+    leader
+        .step(now, Input::ChangeMembership(voters(&[2, 3, 4])))
+        .unwrap();
+    leader.step(now, ack(2, 2)).unwrap();
+    leader.step(now, ack(3, 2)).unwrap();
+    assert_eq!(leader.membership(), &membership(&[2, 3, 4], &[]));
+    assert!(leader.is_leader());
+    leader.step(now, ack(2, 3)).unwrap();
+    assert!(leader.is_leader());
+    leader.step(now, ack(4, 3)).unwrap();
+    assert_eq!(leader.commit_index(), 3);
+    assert!(!leader.is_leader());
+    assert!(leader.step(now + 10_000, Input::Tick).unwrap().is_empty());
+}
+
+#[test]
+fn second_membership_change_is_refused_while_one_is_pending() {
+    let mut leader = elected_leader();
+    let now = leader.election_deadline;
+    leader.step(now, ack(2, 1)).unwrap();
+    leader
+        .step(now, Input::ChangeMembership(voters(&[1, 2, 3, 4])))
+        .unwrap();
+    assert_eq!(
+        leader
+            .step(now, Input::ChangeMembership(voters(&[1, 2])))
+            .unwrap(),
+        vec![Output::ChangeRefused]
+    );
+    let mut follower = open(2, SimDisk::default());
+    assert_eq!(
+        follower
+            .step(0, Input::ChangeMembership(voters(&[1, 2])))
+            .unwrap(),
+        vec![Output::NotLeader { leader: None }]
+    );
+}
+
+#[test]
+fn node_without_a_config_never_campaigns() {
+    let mut node = Raft::open(4, Vec::new(), SimDisk::default(), RaftConfig::default()).unwrap();
+    assert!(node.step(0, Input::Tick).unwrap().is_empty());
+    assert!(node.step(10_000, Input::Tick).unwrap().is_empty());
+    assert_eq!(node.term(), 0);
 }

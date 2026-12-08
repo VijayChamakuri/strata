@@ -8,7 +8,7 @@ use strata_core::{Network, NodeId, SplitMix64};
 use strata_kv::Kv;
 use strata_proto::v1::command::Op;
 use strata_proto::v1::raft_message::Message as RaftMessageKind;
-use strata_proto::v1::{Command, Get, Put, RaftMessage};
+use strata_proto::v1::{Command, Get, Member, Put, RaftMessage};
 use strata_raft::{Input, Output, Raft, RaftConfig};
 
 use crate::{DiskFaults, NetworkFaults, SimClock, SimDisk, SimEndpoint, SimNetwork};
@@ -190,7 +190,7 @@ impl Simulation {
                     id,
                     endpoint: network.endpoint(id),
                     raft: Some(
-                        Raft::open(id, peers(id), disk, raft_config)
+                        Raft::open(id, voters(&NODES), disk, raft_config)
                             .expect("open an empty SimDisk"),
                     ),
                     parked: None,
@@ -436,7 +436,7 @@ impl Simulation {
                 continue;
             };
             let id = node.id;
-            let raft = Raft::open(id, peers(id), disk, self.raft_config)
+            let raft = Raft::open(id, voters(&NODES), disk, self.raft_config)
                 .map_err(|err| self.violation(now, "recovery", format!("node {id}: {err}")))?;
             let node = &mut self.nodes[i];
             node.raft = Some(raft);
@@ -594,6 +594,7 @@ impl Simulation {
                 Output::Apply { index, data } => self.apply(now, i, index, data)?,
                 Output::Restore { index, data } => self.restore(now, i, index, &data)?,
                 Output::NotLeader { leader } => not_leader = Some(leader),
+                Output::ChangeRefused => {}
             }
         }
         let node = &self.nodes[i];
@@ -814,8 +815,13 @@ impl Simulation {
     }
 }
 
-fn peers(id: NodeId) -> Vec<NodeId> {
-    NODES.into_iter().filter(|&peer| peer != id).collect()
+fn voters(ids: &[NodeId]) -> Vec<Member> {
+    ids.iter()
+        .map(|&id| Member {
+            id,
+            addr: String::new(),
+        })
+        .collect()
 }
 
 fn last_index(raft: &Raft<SimDisk>) -> u64 {
