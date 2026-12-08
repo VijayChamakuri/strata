@@ -1,7 +1,9 @@
 mod clock;
+mod cluster;
 mod disk;
 mod network;
 
 pub use clock::SimClock;
+pub use cluster::{Report, SimConfig, Simulation};
 pub use disk::SimDisk;
 pub use network::{SimEndpoint, SimNetwork};

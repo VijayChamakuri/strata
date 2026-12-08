@@ -830,7 +830,11 @@ dependencies = [
 name = "strata-sim"
 version = "0.0.0"
 dependencies = [
+ "prost",
+ "serde_json",
  "strata-core",
+ "strata-proto",
+ "strata-raft",
 ]
 
 [[package]]
