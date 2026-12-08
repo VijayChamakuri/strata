@@ -1,3 +1,6 @@
+use proptest::prelude::*;
+use proptest::sample::Index;
+use proptest::test_runner::RngSeed;
 use strata_proto::v1::{Heartbeat, LeaveGroup, Put};
 use strata_sim::{DiskFaults, SimDisk};
 
@@ -416,4 +419,149 @@ fn power_cut_while_installing_a_shipped_snapshot_is_repaired_on_restart() {
         assert_eq!(follower.state(), leader.state());
     }
     assert!(cut > 0);
+}
+
+#[derive(Debug, Clone)]
+enum Action {
+    Put(u64, u64, u8, u8),
+    Create(usize),
+    Produce(usize, Option<u32>, u8, Vec<bool>),
+    Join(u8, u64),
+    Heartbeat(u8),
+    Leave(u8),
+    Commit(u8, u32, u64, bool),
+}
+
+const TOPICS: [(&str, u32, bool); 2] = [("t", 2, false), ("s", 2, true)];
+
+fn action() -> impl Strategy<Value = Action> {
+    let tombstones = proptest::collection::vec(any::<bool>(), 1..4);
+    prop_oneof![
+        (1u64..3, 1u64..5, 0u8..3, 0u8..3).prop_map(|(c, o, k, v)| Action::Put(c, o, k, v)),
+        (0usize..2).prop_map(Action::Create),
+        (0usize..2, proptest::option::of(0u32..2), 0u8..3, tombstones)
+            .prop_map(|(t, p, k, values)| Action::Produce(t, p, k, values)),
+        (0u8..3, 20u64..200).prop_map(|(m, timeout)| Action::Join(m, timeout)),
+        (0u8..3).prop_map(Action::Heartbeat),
+        (0u8..3).prop_map(Action::Leave),
+        (0u8..3, 0u32..2, 0u64..20, any::<bool>())
+            .prop_map(|(m, p, o, current)| Action::Commit(m, p, o, current)),
+    ]
+}
+
+fn entry(action: &Action, leader: &Machine<SimDisk>, now: u64) -> Vec<u8> {
+    let member = |m: &u8| format!("m{m}");
+    let op = match action {
+        Action::Put(client_id, op_id, key, value) => {
+            let put = Put {
+                key: vec![*key],
+                value: vec![*value],
+            };
+            let command = Command {
+                client_id: *client_id,
+                op_id: *op_id,
+                op: Some(Op::Put(put)),
+                now_ms: now,
+            };
+            return command.encode_to_vec();
+        }
+        Action::Create(t) => {
+            let (name, partitions, compact) = TOPICS[*t];
+            return create(name, partitions, compact);
+        }
+        Action::Produce(t, partition, key, tombstones) => Op::Produce(Produce {
+            topic: TOPICS[*t].0.to_string(),
+            partition: *partition,
+            key: vec![*key],
+            values: tombstones
+                .iter()
+                .map(|&t| if t { Vec::new() } else { b"v".to_vec() })
+                .collect(),
+        }),
+        Action::Join(m, timeout) => Op::JoinGroup(JoinGroup {
+            group: "g".to_string(),
+            member: member(m),
+            topics: TOPICS.iter().map(|t| t.0.to_string()).collect(),
+            session_timeout_ms: *timeout,
+        }),
+        Action::Heartbeat(m) => Op::Heartbeat(Heartbeat {
+            group: "g".to_string(),
+            member: member(m),
+        }),
+        Action::Leave(m) => Op::LeaveGroup(LeaveGroup {
+            group: "g".to_string(),
+            member: member(m),
+        }),
+        Action::Commit(m, partition, offset, current) => Op::CommitOffset(CommitOffset {
+            group: "g".to_string(),
+            generation: if *current { leader.generation("g") } else { 0 },
+            member: member(m),
+            topic: "t".to_string(),
+            partition: *partition,
+            offset: *offset,
+        }),
+    };
+    command(op, now)
+}
+
+fn fetch_everything(machine: &Machine<SimDisk>) -> Vec<Reply> {
+    let mut replies = Vec::new();
+    for (topic, partitions, _) in TOPICS {
+        for partition in 0..partitions {
+            let fetch = Fetch {
+                topic: topic.to_string(),
+                partition,
+                offset: 0,
+                max: u32::MAX,
+            };
+            replies.push(machine.fetch(&fetch).unwrap());
+            let committed = FetchOffset {
+                group: "g".to_string(),
+                topic: topic.to_string(),
+                partition,
+            };
+            replies.push(machine.fetch_offset(&committed));
+        }
+    }
+    replies
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 256,
+        rng_seed: RngSeed::Fixed(3),
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn kv_and_broker_state_round_trip_through_a_shipped_snapshot(
+        actions in proptest::collection::vec(action(), 0..40),
+        split in any::<Index>(),
+        lag in any::<Index>(),
+    ) {
+        let mut leader = machine(&SimDisk::default());
+        let mut follower = machine(&SimDisk::default());
+        let split = split.index(actions.len() + 1);
+        let lag = lag.index(split + 1);
+        for (i, action) in actions.iter().enumerate() {
+            if i == split {
+                let snapshot = leader.snapshot().unwrap();
+                follower.restore(&leader.ship(&snapshot).unwrap()).unwrap();
+                prop_assert_eq!(follower.state(), snapshot);
+            }
+            let (index, now) = (i as u64 + 1, 10 * i as u64);
+            let entry = entry(action, &leader, now);
+            leader.apply(index, &entry).unwrap();
+            if i < lag || i >= split {
+                follower.apply(index, &entry).unwrap();
+            }
+        }
+        if split == actions.len() {
+            let snapshot = leader.snapshot().unwrap();
+            follower.restore(&leader.ship(&snapshot).unwrap()).unwrap();
+        }
+        prop_assert_eq!(follower.state(), leader.state());
+        prop_assert_eq!(fetch_everything(&follower), fetch_everything(&leader));
+    }
 }

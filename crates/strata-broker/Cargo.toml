@@ -13,4 +13,5 @@ strata-log.workspace = true
 strata-proto.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 strata-sim.workspace = true
