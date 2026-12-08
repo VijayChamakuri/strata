@@ -154,10 +154,16 @@ fn corruption_in_an_earlier_segment_is_an_error() {
 }
 
 #[test]
-fn missing_segment_is_an_error() {
+fn missing_middle_segment_is_an_error() {
     let disk = log_with(10, FsyncPolicy::Always).into_disk();
     let mut gapped = SimDisk::default();
-    for name in disk.list().unwrap().iter().skip(1) {
+    for (_, name) in disk
+        .list()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != 1)
+    {
         let bytes = disk
             .read_at(name, 0, disk.len(name).unwrap() as usize)
             .unwrap();
@@ -210,4 +216,46 @@ fn truncate_after_survives_a_crash() {
         );
         assert_eq!(log.append(b"next").unwrap(), cut);
     }
+}
+
+#[test]
+fn truncate_before_removes_only_whole_segments_below_the_offset() {
+    for cut in [0, 1, 7, 13, 19] {
+        let mut log = log_with(20, FsyncPolicy::Always);
+        log.truncate_before(cut).unwrap();
+        let base = log.first_offset();
+        assert!(base <= cut, "cut {cut} base {base}");
+        let kept: Vec<_> = (base..20).map(|i| (i, value(i))).collect();
+        assert_eq!(read_all(&log), kept);
+        assert_eq!(log.append(b"next").unwrap(), 20);
+        let mut disk = log.into_disk();
+        assert_eq!(disk.list().unwrap()[0], segment_name(base));
+        disk.crash();
+        let log = Log::open(disk, config(FsyncPolicy::Always)).unwrap();
+        assert_eq!(log.first_offset(), base);
+        assert_eq!(log.read(base, 100).unwrap().len() as u64, 21 - base);
+        assert_eq!(log.read(20, 1).unwrap(), vec![(20, b"next".to_vec())]);
+    }
+}
+
+#[test]
+fn truncate_before_past_the_end_keeps_the_next_offset() {
+    let mut log = log_with(20, FsyncPolicy::Always);
+    log.truncate_before(20).unwrap();
+    assert_eq!((log.first_offset(), log.next_offset()), (20, 20));
+    assert!(read_all(&log).is_empty());
+    assert_eq!(log.append(b"next").unwrap(), 20);
+    let log = Log::open(log.into_disk(), config(FsyncPolicy::Always)).unwrap();
+    assert_eq!(read_all(&log), vec![(20, b"next".to_vec())]);
+}
+
+#[test]
+fn reset_starts_an_empty_log_at_a_new_base() {
+    let mut log = log_with(20, FsyncPolicy::Always);
+    log.reset(100).unwrap();
+    assert!(read_all(&log).is_empty());
+    assert_eq!(log.append(b"x").unwrap(), 100);
+    let log = Log::open(log.into_disk(), config(FsyncPolicy::Always)).unwrap();
+    assert_eq!((log.first_offset(), log.next_offset()), (100, 101));
+    assert_eq!(read_all(&log), vec![(100, b"x".to_vec())]);
 }

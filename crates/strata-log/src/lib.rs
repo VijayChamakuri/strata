@@ -44,6 +44,7 @@ impl Default for LogConfig {
 
 #[derive(Debug)]
 struct Segment {
+    base: u64,
     name: String,
     size: u64,
 }
@@ -60,6 +61,7 @@ pub struct Log<D: Disk> {
     disk: D,
     config: LogConfig,
     segments: Vec<Segment>,
+    base: u64,
     index: Vec<Entry>,
     failed: bool,
 }
@@ -110,6 +112,7 @@ impl<D: Disk> Log<D> {
             .collect();
         names.sort();
         let mut segments = Vec::new();
+        let mut start = None;
         let mut index = Vec::new();
         for (i, name) in names.iter().enumerate() {
             let base = name
@@ -117,7 +120,7 @@ impl<D: Disk> Log<D> {
                 .and_then(|stem| stem.parse::<u64>().ok())
                 .filter(|base| segment_name(*base) == *name)
                 .ok_or_else(|| corrupt(name, 0, "unexpected segment name"))?;
-            if base != index.len() as u64 {
+            if base != *start.get_or_insert(base) + index.len() as u64 {
                 return Err(corrupt(
                     name,
                     0,
@@ -149,6 +152,7 @@ impl<D: Disk> Log<D> {
                 }
             }
             segments.push(Segment {
+                base,
                 name: name.clone(),
                 size: position as u64,
             });
@@ -157,6 +161,7 @@ impl<D: Disk> Log<D> {
             disk,
             config,
             segments,
+            base: start.unwrap_or(0),
             index,
             failed: false,
         })
@@ -171,12 +176,13 @@ impl<D: Disk> Log<D> {
         let len = u32::try_from(payload.len())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "record too large"))?;
         let frame_bytes = HEADER_BYTES + u64::from(len);
-        let offset = self.index.len() as u64;
+        let offset = self.next_offset();
         let roll = self.segments.last().is_none_or(|active| {
             active.size > 0 && active.size + frame_bytes > self.config.segment_bytes
         });
         if roll {
             self.segments.push(Segment {
+                base: offset,
                 name: segment_name(offset),
                 size: 0,
             });
@@ -204,9 +210,9 @@ impl<D: Disk> Log<D> {
     }
 
     pub fn truncate_after(&mut self, offset: u64) -> io::Result<()> {
-        let Some(&entry) = usize::try_from(offset)
-            .ok()
-            .and_then(|offset| self.index.get(offset))
+        let Some(&entry) = offset
+            .checked_sub(self.base)
+            .and_then(|i| self.index.get(usize::try_from(i).ok()?))
         else {
             return Ok(());
         };
@@ -219,24 +225,62 @@ impl<D: Disk> Log<D> {
         self.disk.truncate(&active.name, entry.position)?;
         self.disk.sync(&active.name)?;
         active.size = entry.position;
-        self.index.truncate(offset as usize);
+        self.index.truncate((offset - self.base) as usize);
         self.failed = false;
         Ok(())
     }
 
+    pub fn truncate_before(&mut self, offset: u64) -> io::Result<()> {
+        let next = self.next_offset();
+        let whole = (0..self.segments.len())
+            .take_while(|&i| self.segments.get(i + 1).map_or(next, |s| s.base) <= offset)
+            .count();
+        self.failed = true;
+        for segment in self.segments.drain(..whole) {
+            self.disk.remove(&segment.name)?;
+        }
+        let base = self.segments.first().map_or(next, |segment| segment.base);
+        self.index.drain(..(base - self.base) as usize);
+        for entry in &mut self.index {
+            entry.segment -= whole;
+        }
+        self.base = base;
+        self.failed = false;
+        Ok(())
+    }
+
+    pub fn reset(&mut self, base: u64) -> io::Result<()> {
+        self.failed = true;
+        while let Some(segment) = self.segments.pop() {
+            self.disk.remove(&segment.name)?;
+        }
+        self.index.clear();
+        self.base = base;
+        self.failed = false;
+        Ok(())
+    }
+
+    pub fn first_offset(&self) -> u64 {
+        self.base
+    }
+
+    pub fn next_offset(&self) -> u64 {
+        self.base + self.index.len() as u64
+    }
+
     pub fn read(&self, from: u64, max: usize) -> io::Result<Vec<(u64, Vec<u8>)>> {
-        let start = usize::try_from(from)
+        let start = usize::try_from(from.saturating_sub(self.base))
             .unwrap_or(usize::MAX)
             .min(self.index.len());
         let end = start.saturating_add(max).min(self.index.len());
         (start..end)
-            .map(|offset| {
-                let entry = self.index[offset];
+            .map(|i| {
+                let entry = self.index[i];
                 let name = &self.segments[entry.segment].name;
                 let payload =
                     self.disk
                         .read_at(name, entry.position + HEADER_BYTES, entry.len as usize)?;
-                Ok((offset as u64, payload))
+                Ok((self.base + i as u64, payload))
             })
             .collect()
     }
