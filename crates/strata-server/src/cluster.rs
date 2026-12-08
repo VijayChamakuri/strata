@@ -20,7 +20,7 @@ use strata_proto::v1::{
 };
 use strata_raft::{Input, Output, Raft, RaftConfig};
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tonic::transport::server::TcpIncoming;
 use tonic::transport::{Endpoint, Server};
@@ -239,12 +239,8 @@ impl NodeLoop {
             return;
         }
         let leader_hint = self.hint();
-        for (_, reply) in std::mem::take(&mut self.puts) {
-            let _ = reply.send(PutResponse {
-                ok: false,
-                leader_hint,
-            });
-        }
+        // An accepted put may still commit, so dropping its reply reports an unknown outcome.
+        self.puts.clear();
         let reads = std::mem::take(&mut self.reads).into_values();
         for (_, reply) in reads.chain(self.ready.drain(..).map(|(_, key, reply)| (key, reply))) {
             let _ = reply.send(GetResponse {
@@ -305,6 +301,7 @@ impl Cluster for ClusterService {
 
 pub struct ClusterNode {
     events: mpsc::Sender<Event>,
+    shutdown: watch::Sender<bool>,
     servers: JoinHandle<()>,
     node_loop: thread::JoinHandle<io::Result<()>>,
 }
@@ -347,45 +344,50 @@ impl ClusterNode {
             change: None,
         };
         let node_loop = thread::spawn(move || node.run(events));
+        let (shutdown, signal) = watch::channel(false);
+        let mut client_signal = signal.clone();
+        let mut peer_signal = signal;
         let client_server = Server::builder()
             .add_service(NodeServer::new(NodeService { node_id: config.id }))
             .add_service(ClusterServer::new(ClusterService {
                 events: events_tx.clone(),
             }))
-            .serve_with_incoming(TcpIncoming::from(client));
+            .serve_with_incoming_shutdown(TcpIncoming::from(client), async move {
+                let _ = client_signal.changed().await;
+            });
         let peer_server = Server::builder()
             .add_service(PeerServer::new(PeerService {
                 id: config.id,
                 inbound: inbound_tx,
                 events: events_tx.clone(),
             }))
-            .serve_with_incoming(TcpIncoming::from(peer));
+            .serve_with_incoming_shutdown(TcpIncoming::from(peer), async move {
+                let _ = peer_signal.changed().await;
+            });
         let servers = tokio::spawn(async move {
             let _ = tokio::join!(client_server, peer_server);
         });
         Ok(Self {
             events: events_tx,
+            shutdown,
             servers,
             node_loop,
         })
     }
 
     pub async fn stop(self) -> io::Result<()> {
-        self.servers.abort();
-        let _ = self.servers.await;
         let _ = self.events.send(Event::Stop);
-        tokio::task::spawn_blocking(move || self.node_loop.join())
-            .await
-            .map_err(io::Error::other)?
-            .map_err(|_| io::Error::other("node loop panicked"))?
+        self.wait().await
     }
 
     pub async fn wait(self) -> io::Result<()> {
-        let result = tokio::task::spawn_blocking(move || self.node_loop.join())
+        let node_loop = self.node_loop;
+        let result = tokio::task::spawn_blocking(move || node_loop.join())
             .await
             .map_err(io::Error::other)?
             .map_err(|_| io::Error::other("node loop panicked"))?;
-        self.servers.abort();
+        let _ = self.shutdown.send(true);
+        let _ = self.servers.await;
         result
     }
 }
