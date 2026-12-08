@@ -831,9 +831,12 @@ dependencies = [
 name = "strata-server"
 version = "0.0.0"
 dependencies = [
+ "prost",
  "strata-core",
+ "strata-kv",
  "strata-log",
  "strata-proto",
+ "strata-raft",
  "tempfile",
  "tokio",
  "tonic",

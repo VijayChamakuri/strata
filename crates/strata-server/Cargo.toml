@@ -9,9 +9,12 @@ name = "strata"
 path = "src/main.rs"
 
 [dependencies]
+prost.workspace = true
 strata-core.workspace = true
+strata-kv.workspace = true
 strata-log.workspace = true
 strata-proto.workspace = true
+strata-raft.workspace = true
 tokio.workspace = true
 tonic.workspace = true
 

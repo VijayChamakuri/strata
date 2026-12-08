@@ -1,7 +1,10 @@
 mod clock;
+mod cluster;
 mod disk;
 mod node;
+mod transport;
 
 pub use clock::SystemClock;
+pub use cluster::{ClusterConfig, ClusterNode, client as cluster_client};
 pub use disk::FsDisk;
 pub use node::{append, health, read, serve};

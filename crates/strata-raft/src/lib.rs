@@ -267,6 +267,10 @@ impl<D: Disk> Raft<D> {
         self.term
     }
 
+    pub fn leader(&self) -> Option<NodeId> {
+        self.leader
+    }
+
     pub fn is_leader(&self) -> bool {
         self.role == Role::Leader
     }

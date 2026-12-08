@@ -19,8 +19,8 @@ use crate::FsDisk;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-struct NodeService {
-    node_id: NodeId,
+pub(crate) struct NodeService {
+    pub(crate) node_id: NodeId,
 }
 
 #[tonic::async_trait]
