@@ -241,6 +241,10 @@ impl<D: Disk> Log<D> {
             .collect()
     }
 
+    pub fn disk_mut(&mut self) -> &mut D {
+        &mut self.disk
+    }
+
     pub fn into_disk(self) -> D {
         self.disk
     }
