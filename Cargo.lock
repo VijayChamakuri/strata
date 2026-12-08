@@ -777,6 +777,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "strata-check"
+version = "0.0.0"
+
+[[package]]
 name = "strata-core"
 version = "0.0.0"
 
