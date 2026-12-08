@@ -115,6 +115,12 @@ impl<D: Disk> Raft<D> {
         mut disk: D,
         config: RaftConfig,
     ) -> io::Result<Self> {
+        if id == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "node id 0 is reserved for no vote",
+            ));
+        }
         let (term, voted_for) = load_hard_state(&mut disk)?;
         let log = Log::open(disk, config.log)?;
         let terms = log

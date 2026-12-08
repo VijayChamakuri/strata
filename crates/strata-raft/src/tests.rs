@@ -211,3 +211,11 @@ fn append_entries_are_capped() {
     };
     assert_eq!((append.prev_log_index, append.entries.len()), (0, 3));
 }
+
+#[test]
+fn node_id_zero_is_rejected() {
+    let err = Raft::open(0, vec![1], SimDisk::default(), RaftConfig::default())
+        .err()
+        .unwrap();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+}
