@@ -501,7 +501,13 @@ impl<D: Disk> Raft<D> {
         self.acked_round.clear();
         self.waiting_reads.clear();
         self.reads.clear();
-        self.append_own(Vec::new(), false)?;
+        // The bootstrap config is implicit until the first leader writes it, so joining nodes learn it.
+        if self.configs.len() == 1 && self.configs[0].0 == 0 {
+            let bootstrap = self.configs[0].1.encode_to_vec();
+            self.append_own(bootstrap, true)?;
+        } else {
+            self.append_own(Vec::new(), false)?;
+        }
         self.broadcast_append(now)
     }
 
