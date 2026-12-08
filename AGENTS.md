@@ -23,7 +23,7 @@ cargo run -p strata-server -- read 127.0.0.1:7101 0 10
 
 The toolchain is pinned in `rust-toolchain.toml`. `protoc` is vendored; no system install is needed.
 
-## Determinism rules (strata-core, strata-sim, strata-log)
+## Determinism rules (strata-core, strata-sim, strata-log, strata-raft)
 
 - No I/O, no tokio, no threads, no wall clock in these crates; all disk access goes through the `Disk` trait.
 - All randomness comes from `SplitMix64` seeded from one u64. No OS entropy.
@@ -48,4 +48,4 @@ The toolchain is pinned in `rust-toolchain.toml`. `protoc` is vendored; no syste
 
 ## Current state
 
-M1 merged: single-node durable log, crash recovery, gRPC append/read. Mac dev-check benchmarks in results/m1/.
+M2 merged: Raft election and replication in the simulator; 10,000-seed run in results/m2/.

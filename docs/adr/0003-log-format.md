@@ -19,6 +19,7 @@ The offset index lives in memory only. `Log::open` rebuilds it by scanning every
 - In the last segment, a short frame, a CRC-failing frame that ends exactly at the end of the file, or a remainder that is all zero bytes (left by a power loss) is a torn write: the tail is truncated from that frame onwards, synced, and appends continue at the next offset.
 - Any other bad frame, a bad frame in an earlier segment, a malformed segment name or a gap between segment base offsets makes `open` fail. Data is never dropped silently.
 - After a failed write or fsync the log refuses further appends until it is reopened, because the on-disk tail is unknown.
+- `truncate_after(offset)` removes every record at or after `offset`: later segments are removed newest first (`FsDisk::remove` syncs the directory), then the containing segment is truncated and synced. A crash part-way leaves a longer valid prefix, never a gap.
 
 ## Durability
 
