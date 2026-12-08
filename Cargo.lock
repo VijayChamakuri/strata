@@ -785,6 +785,14 @@ name = "strata-core"
 version = "0.0.0"
 
 [[package]]
+name = "strata-kv"
+version = "0.0.0"
+dependencies = [
+ "prost",
+ "strata-proto",
+]
+
+[[package]]
 name = "strata-log"
 version = "0.0.0"
 dependencies = [

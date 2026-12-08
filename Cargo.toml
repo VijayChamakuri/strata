@@ -6,6 +6,7 @@ members = [
     "crates/strata-sim",
     "crates/strata-log",
     "crates/strata-check",
+    "crates/strata-kv",
     "crates/strata-raft",
     "crates/strata-server",
 ]
@@ -20,6 +21,7 @@ strata-core = { path = "crates/strata-core" }
 strata-proto = { path = "crates/strata-proto" }
 strata-log = { path = "crates/strata-log" }
 strata-check = { path = "crates/strata-check" }
+strata-kv = { path = "crates/strata-kv" }
 strata-raft = { path = "crates/strata-raft" }
 strata-server = { path = "crates/strata-server" }
 strata-sim = { path = "crates/strata-sim" }

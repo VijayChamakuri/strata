@@ -1,0 +1,26 @@
+syntax = "proto3";
+
+package strata.v1;
+
+message Put {
+  bytes key = 1;
+  bytes value = 2;
+}
+
+message Get {
+  bytes key = 1;
+}
+
+message Command {
+  uint64 client_id = 1;
+  uint64 op_id = 2;
+  oneof op {
+    Put put = 3;
+    Get get = 4;
+  }
+}
+
+message CommandResult {
+  bool found = 1;
+  bytes value = 2;
+}
