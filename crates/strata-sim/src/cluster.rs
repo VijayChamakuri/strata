@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::str::FromStr;
 
@@ -30,6 +30,7 @@ const CRASH: u8 = 8;
 const RESTART: u8 = 9;
 const PARTITION: u8 = 10;
 const HEAL: u8 = 11;
+const RETRY: u8 = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
@@ -98,10 +99,13 @@ pub struct Stats {
     pub duplicated: u64,
     pub completed: u64,
     pub indeterminate: u64,
+    pub failed: u64,
+    pub duplicates_suppressed: u64,
 }
 
 pub struct Report {
     pub trace: Vec<u8>,
+    pub history: Vec<Operation>,
     pub first_leader_ms: Option<u64>,
     pub stats: Stats,
     pub linearizability: Option<Outcome>,
@@ -121,10 +125,12 @@ struct Node {
 
 struct Pending {
     op_id: u64,
-    history: usize,
+    operation: Option<Operation>,
+    history: Option<usize>,
     command: Vec<u8>,
     accepted_by: Option<usize>,
     deadline: u64,
+    retries: u64,
 }
 
 struct Client {
@@ -150,6 +156,8 @@ pub struct Simulation {
     committed: Vec<u64>,
     canonical: Vec<Vec<u8>>,
     history: Vec<Operation>,
+    seen_ops: BTreeSet<(u64, u64)>,
+    seq: u64,
     first_leader_ms: Option<u64>,
     stats: Stats,
     changed: bool,
@@ -209,6 +217,8 @@ impl Simulation {
             committed: Vec::new(),
             canonical: Vec::new(),
             history: Vec::new(),
+            seen_ops: BTreeSet::new(),
+            seq: 0,
             first_leader_ms: None,
             stats: Stats::default(),
             changed: false,
@@ -233,6 +243,7 @@ impl Simulation {
         self.stats.duplicated = network.duplicated;
         Report {
             trace: self.trace,
+            history: self.history,
             first_leader_ms: self.first_leader_ms,
             stats: self.stats,
             linearizability,
@@ -284,8 +295,12 @@ impl Simulation {
             self.clock.advance(1);
         }
         for client in &mut self.clients {
-            if client.pending.take().is_some() {
-                self.stats.indeterminate += 1;
+            match client.pending.take() {
+                Some(Pending {
+                    history: Some(_), ..
+                }) => self.stats.indeterminate += 1,
+                Some(_) => self.stats.failed += 1,
+                None => {}
             }
         }
         self.check_liveness()
@@ -300,6 +315,7 @@ impl Simulation {
     }
 
     fn record(&mut self, now: u64, node: NodeId, kind: u8, parts: &[&[u8]]) {
+        self.seq += 1;
         let len: usize = parts.iter().map(|part| part.len()).sum();
         self.trace.extend_from_slice(&now.to_le_bytes());
         self.trace.extend_from_slice(&node.to_le_bytes());
@@ -433,11 +449,7 @@ impl Simulation {
         let client = &mut self.clients[c];
         let pending = client.pending.as_ref().expect("started above");
         if now >= pending.deadline {
-            client.pending = None;
-            client.next_at = now + self.rng.below(20);
-            self.stats.indeterminate += 1;
-            let id = client.id;
-            self.record(now, id, TIMEOUT, &[]);
+            self.retry_or_give_up(now, c);
             return Ok(());
         }
         if pending.accepted_by.is_some() {
@@ -448,25 +460,62 @@ impl Simulation {
             client.leader = (target + 1) % NODES.len();
             return Ok(());
         }
+        let pending = client.pending.as_mut().expect("started above");
+        pending.accepted_by = Some(target);
         let command = pending.command.clone();
-        client.pending.as_mut().expect("checked above").accepted_by = Some(target);
+        let first_attempt = pending.operation.take().map(|operation| {
+            pending.history = Some(self.history.len());
+            self.history.push(operation);
+        });
         let Some(hint) = self.step(now, target, Input::Propose(command))? else {
             return Ok(());
         };
         let client = &mut self.clients[c];
-        client.leader = hint.map_or((target + 1) % NODES.len(), |id| id as usize - 1);
-        if let Some(pending) = client.pending.as_mut() {
-            pending.accepted_by = None;
+        if let Some(pending) = client.pending.as_mut()
+            && first_attempt.is_some()
+        {
+            pending.history = None;
+            pending.operation = self.history.pop();
         }
+        client.leader = hint.map_or((target + 1) % NODES.len(), |id| id as usize - 1);
         let id = client.id;
         self.record(now, id, NOT_LEADER, &[&(target as u64 + 1).to_le_bytes()]);
+        if self.clients[c].pending.is_some() {
+            self.retry_or_give_up(now, c);
+        }
         Ok(())
+    }
+
+    fn retry_or_give_up(&mut self, now: u64, c: usize) {
+        let deadline = now + 400 + self.rng.below(201);
+        let client = &mut self.clients[c];
+        let id = client.id;
+        let pending = client
+            .pending
+            .as_mut()
+            .expect("only pending ops are retried");
+        if pending.retries > 0 {
+            pending.retries -= 1;
+            pending.accepted_by = None;
+            pending.deadline = deadline;
+            self.record(now, id, RETRY, &[]);
+        } else {
+            if pending.history.is_some() {
+                self.stats.indeterminate += 1;
+            } else {
+                self.stats.failed += 1;
+            }
+            client.pending = None;
+            client.next_at = now + self.rng.below(20);
+            self.record(now, id, TIMEOUT, &[]);
+        }
     }
 
     fn start_op(&mut self, now: u64, c: usize) {
         let key = KEYS[self.rng.below(KEYS.len() as u64) as usize].to_vec();
         let is_put = self.rng.below(2) == 0;
         let deadline = now + 400 + self.rng.below(201);
+        let retries = self.rng.below(4);
         let client = &mut self.clients[c];
         client.op_id += 1;
         let value = format!("{}.{}", client.id, client.op_id).into_bytes();
@@ -485,22 +534,24 @@ impl Simulation {
             op: Some(op),
         }
         .encode_to_vec();
-        self.history.push(Operation {
-            client: client.id,
-            call: now,
+        let (id, op_id) = (client.id, client.op_id);
+        self.record(now, id, CALL, &[&command]);
+        let operation = Operation {
+            client: id,
+            call: self.seq,
             ret: None,
             key,
             kind,
-        });
-        client.pending = Some(Pending {
-            op_id: client.op_id,
-            history: self.history.len() - 1,
-            command: command.clone(),
+        };
+        self.clients[c].pending = Some(Pending {
+            op_id,
+            operation: Some(operation),
+            history: None,
+            command,
             accepted_by: None,
             deadline,
+            retries,
         });
-        let id = client.id;
-        self.record(now, id, CALL, &[&command]);
     }
 
     fn step(&mut self, now: u64, i: usize, input: Input) -> Result<Option<Option<NodeId>>, String> {
@@ -552,7 +603,16 @@ impl Simulation {
                 ));
             }
             Some(_) => {}
-            None => self.canonical.push(data.clone()),
+            None => {
+                let command =
+                    Command::decode(data.as_slice()).expect("log entries are encoded commands");
+                if command.client_id != 0
+                    && !self.seen_ops.insert((command.client_id, command.op_id))
+                {
+                    self.stats.duplicates_suppressed += 1;
+                }
+                self.canonical.push(data.clone());
+            }
         }
         let result = self.nodes[i]
             .kv
@@ -574,14 +634,15 @@ impl Simulation {
             return Ok(());
         };
         client.next_at = now + self.rng.below(20);
-        let operation = &mut self.history[pending.history];
-        operation.ret = Some(now);
+        let client_id = client.id;
+        self.record(now, client_id, RETURN, &[&index.to_le_bytes()]);
+        let operation =
+            &mut self.history[pending.history.expect("an accepted op is in the history")];
+        operation.ret = Some(self.seq);
         if let Kind::Get(value) = &mut operation.kind {
             *value = result.found.then_some(result.value);
         }
         self.stats.completed += 1;
-        let client_id = client.id;
-        self.record(now, client_id, RETURN, &[&index.to_le_bytes()]);
         Ok(())
     }
 
