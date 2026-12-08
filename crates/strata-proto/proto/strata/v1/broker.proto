@@ -2,6 +2,17 @@ syntax = "proto3";
 
 package strata.v1;
 
+service Broker {
+  rpc CreateTopic(.strata.v1.CreateTopic) returns (Reply);
+  rpc Produce(.strata.v1.Produce) returns (Reply);
+  rpc Fetch(.strata.v1.Fetch) returns (Reply);
+  rpc JoinGroup(.strata.v1.JoinGroup) returns (Reply);
+  rpc Heartbeat(.strata.v1.Heartbeat) returns (Reply);
+  rpc LeaveGroup(.strata.v1.LeaveGroup) returns (Reply);
+  rpc CommitOffset(.strata.v1.CommitOffset) returns (Reply);
+  rpc FetchOffset(.strata.v1.FetchOffset) returns (Reply);
+}
+
 message CreateTopic {
   string name = 1;
   uint32 partitions = 2;

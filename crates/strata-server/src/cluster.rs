@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::io;
 use std::iter;
+use std::mem;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
@@ -10,6 +11,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use prost::Message;
 use strata_broker::{BrokerConfig, Machine};
 use strata_core::{Clock, Disk, Network, NodeId};
+use strata_proto::v1::broker_client::BrokerClient;
+use strata_proto::v1::broker_server::{Broker, BrokerServer};
 use strata_proto::v1::cluster_client::ClusterClient;
 use strata_proto::v1::cluster_server::{Cluster, ClusterServer};
 use strata_proto::v1::command::Op;
@@ -17,15 +20,16 @@ use strata_proto::v1::node_server::NodeServer;
 use strata_proto::v1::peer_server::PeerServer;
 use strata_proto::v1::raft_message::Message as RaftMessageKind;
 use strata_proto::v1::{
-    Command, GetRequest, GetResponse, Member, MembershipRequest, MembershipResponse, Put,
-    PutRequest, PutResponse, RaftMessage, StatusRequest, StatusResponse,
+    Command, CommitOffset, CreateTopic, Fetch, FetchOffset, GetRequest, GetResponse, Heartbeat,
+    JoinGroup, LeaveGroup, Member, MembershipRequest, MembershipResponse, Produce, Put, PutRequest,
+    PutResponse, RaftMessage, Reply, StatusRequest, StatusResponse,
 };
 use strata_raft::{Input, Output, Raft, RaftConfig};
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tonic::transport::server::TcpIncoming;
-use tonic::transport::{Endpoint, Server};
+use tonic::transport::{Channel, Endpoint, Server};
 use tonic::{Request, Response, Status};
 
 use crate::node::NodeService;
@@ -34,13 +38,84 @@ use crate::{FsDisk, SystemClock};
 
 const TICK_MS: u64 = 10;
 
+pub enum Proposed {
+    Put(oneshot::Sender<PutResponse>),
+    Broker(oneshot::Sender<Reply>),
+}
+
+pub enum Query {
+    Get(Vec<u8>, oneshot::Sender<GetResponse>),
+    Fetch(Fetch, oneshot::Sender<Reply>),
+    FetchOffset(FetchOffset, oneshot::Sender<Reply>),
+}
+
 pub enum Event {
     Wake,
     Stop,
-    Put(PutRequest, oneshot::Sender<PutResponse>),
-    Get(GetRequest, oneshot::Sender<GetResponse>),
+    Propose(Command, Proposed),
+    Read(Query),
     Change(Vec<Member>, oneshot::Sender<MembershipResponse>),
     Status(oneshot::Sender<StatusResponse>),
+}
+
+fn refused(leader_hint: u64) -> Reply {
+    Reply {
+        leader_hint,
+        ..Reply::default()
+    }
+}
+
+impl Proposed {
+    fn refuse(self, leader_hint: u64) {
+        self.send(false, refused(leader_hint));
+    }
+
+    fn send(self, ok: bool, reply: Reply) {
+        match self {
+            Self::Put(tx) => {
+                let leader_hint = reply.leader_hint;
+                let _ = tx.send(PutResponse { ok, leader_hint });
+            }
+            Self::Broker(tx) => {
+                let _ = tx.send(Reply { ok, ..reply });
+            }
+        }
+    }
+}
+
+impl Query {
+    fn refuse(self, leader_hint: u64) {
+        match self {
+            Self::Get(_, tx) => {
+                let _ = tx.send(GetResponse {
+                    leader_hint,
+                    ..GetResponse::default()
+                });
+            }
+            Self::Fetch(_, tx) | Self::FetchOffset(_, tx) => {
+                let _ = tx.send(refused(leader_hint));
+            }
+        }
+    }
+
+    fn answer(self, machine: &Machine<FsDisk>) -> io::Result<()> {
+        let (reply, tx) = match self {
+            Self::Get(key, tx) => {
+                let value = machine.kv().get(&key).cloned();
+                let _ = tx.send(GetResponse {
+                    ok: true,
+                    leader_hint: 0,
+                    found: value.is_some(),
+                    value: value.unwrap_or_default(),
+                });
+                return Ok(());
+            }
+            Self::Fetch(fetch, tx) => (machine.fetch(&fetch)?, tx),
+            Self::FetchOffset(fetch, tx) => (machine.fetch_offset(&fetch), tx),
+        };
+        let _ = tx.send(Reply { ok: true, ..reply });
+        Ok(())
+    }
 }
 
 pub struct ClusterConfig {
@@ -63,10 +138,10 @@ struct NodeLoop {
     snapshots_installed: u64,
     next_read: u64,
     group_commit: bool,
-    proposals: Vec<(Vec<u8>, oneshot::Sender<PutResponse>)>,
-    puts: BTreeMap<u64, (Vec<u8>, oneshot::Sender<PutResponse>)>,
-    reads: BTreeMap<u64, (Vec<u8>, oneshot::Sender<GetResponse>)>,
-    ready: Vec<(u64, Vec<u8>, oneshot::Sender<GetResponse>)>,
+    proposals: Vec<(Vec<u8>, Proposed)>,
+    proposed: BTreeMap<u64, (Vec<u8>, Proposed)>,
+    reads: BTreeMap<u64, Query>,
+    ready: Vec<(u64, Query)>,
     change: Option<(Vec<NodeId>, oneshot::Sender<MembershipResponse>)>,
 }
 
@@ -101,7 +176,7 @@ impl NodeLoop {
                     message,
                 })?;
             }
-            self.settle_requests();
+            self.settle_requests()?;
             if self.applied >= self.raft.snapshot_index() + self.snapshot_every {
                 let data = self.machine.snapshot()?;
                 self.step(Input::Snapshot {
@@ -120,32 +195,22 @@ impl NodeLoop {
     fn handle(&mut self, event: Event) -> io::Result<()> {
         match event {
             Event::Wake | Event::Stop => {}
-            Event::Put(request, reply) => {
+            Event::Propose(command, waiter) => {
                 let command = Command {
-                    client_id: request.client_id,
-                    op_id: request.op_id,
-                    op: Some(Op::Put(Put {
-                        key: request.key,
-                        value: request.value,
-                    })),
                     now_ms: unix_ms(),
+                    ..command
                 };
-                self.proposals.push((command.encode_to_vec(), reply));
+                self.proposals.push((command.encode_to_vec(), waiter));
                 if !self.group_commit {
                     self.propose()?;
                 }
             }
-            Event::Get(request, reply) => {
+            Event::Read(query) => {
                 self.next_read += 1;
                 match self.step(Input::Read(self.next_read))? {
-                    Some(hint) => {
-                        let _ = reply.send(GetResponse {
-                            leader_hint: hint,
-                            ..GetResponse::default()
-                        });
-                    }
+                    Some(hint) => query.refuse(hint),
                     None => {
-                        self.reads.insert(self.next_read, (request.key, reply));
+                        self.reads.insert(self.next_read, query);
                     }
                 }
             }
@@ -185,20 +250,16 @@ impl NodeLoop {
         if self.proposals.is_empty() {
             return Ok(());
         }
-        let (batch, replies): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.proposals).into_iter().unzip();
+        let (batch, waiters): (Vec<_>, Vec<_>) = mem::take(&mut self.proposals).into_iter().unzip();
         if let Some(hint) = self.step(Input::Propose(batch.clone()))? {
-            for reply in replies {
-                let _ = reply.send(PutResponse {
-                    ok: false,
-                    leader_hint: hint,
-                });
+            for waiter in waiters {
+                waiter.refuse(hint);
             }
             return Ok(());
         }
         let first = self.raft.last_index() + 1 - batch.len() as u64;
-        for (index, proposal) in (first..).zip(batch.into_iter().zip(replies)) {
-            self.puts.insert(index, proposal);
+        for (index, proposal) in (first..).zip(batch.into_iter().zip(waiters)) {
+            self.proposed.insert(index, proposal);
         }
         Ok(())
     }
@@ -215,15 +276,12 @@ impl NodeLoop {
                     self.network.send(to, message.encode_to_vec())
                 }
                 Output::Apply { index, data } => {
-                    self.machine.apply(index, &data)?;
+                    let reply = self.machine.apply(index, &data)?;
                     self.applied = index;
-                    if let Some((proposed, reply)) = self.puts.remove(&index)
+                    if let Some((proposed, waiter)) = self.proposed.remove(&index)
                         && proposed == data
                     {
-                        let _ = reply.send(PutResponse {
-                            ok: true,
-                            leader_hint: 0,
-                        });
+                        waiter.send(true, reply);
                     }
                 }
                 Output::Restore { index, data } => {
@@ -234,8 +292,8 @@ impl NodeLoop {
                     }
                 }
                 Output::ReadReady { id, index } => {
-                    if let Some((key, reply)) = self.reads.remove(&id) {
-                        self.ready.push((index, key, reply));
+                    if let Some(query) = self.reads.remove(&id) {
+                        self.ready.push((index, query));
                     }
                 }
                 Output::NotLeader { leader } => refused = Some(leader.unwrap_or(0)),
@@ -247,20 +305,14 @@ impl NodeLoop {
         Ok(refused)
     }
 
-    fn settle_requests(&mut self) {
+    fn settle_requests(&mut self) -> io::Result<()> {
         let applied = self.applied;
-        for (index, key, reply) in std::mem::take(&mut self.ready) {
-            if index > applied {
-                self.ready.push((index, key, reply));
-                continue;
-            }
-            let value = self.machine.kv().get(&key).cloned();
-            let _ = reply.send(GetResponse {
-                ok: true,
-                leader_hint: 0,
-                found: value.is_some(),
-                value: value.unwrap_or_default(),
-            });
+        let (ready, waiting) = mem::take(&mut self.ready)
+            .into_iter()
+            .partition::<Vec<_>, _>(|(index, _)| *index <= applied);
+        self.ready = waiting;
+        for (_, query) in ready {
+            query.answer(&self.machine)?;
         }
         let (_, committed) = self.raft.committed_membership();
         let mut current: Vec<NodeId> = committed.voters.iter().map(|m| m.id).collect();
@@ -274,17 +326,14 @@ impl NodeLoop {
             });
         }
         if self.raft.is_leader() {
-            return;
+            return Ok(());
         }
         let leader_hint = self.hint();
-        // An accepted put may still commit, so dropping its reply reports an unknown outcome.
-        self.puts.clear();
-        let reads = std::mem::take(&mut self.reads).into_values();
-        for (_, reply) in reads.chain(self.ready.drain(..).map(|(_, key, reply)| (key, reply))) {
-            let _ = reply.send(GetResponse {
-                leader_hint,
-                ..GetResponse::default()
-            });
+        // An accepted proposal may still commit, so dropping its reply reports an unknown outcome.
+        self.proposed.clear();
+        let reads = mem::take(&mut self.reads).into_values();
+        for query in reads.chain(self.ready.drain(..).map(|(_, query)| query)) {
+            query.refuse(leader_hint);
         }
         if let Some((_, reply)) = self.change.take() {
             let _ = reply.send(MembershipResponse {
@@ -292,6 +341,7 @@ impl NodeLoop {
                 leader_hint,
             });
         }
+        Ok(())
     }
 }
 
@@ -301,11 +351,23 @@ fn unix_ms() -> u64 {
         .map_or(0, |since| since.as_millis() as u64)
 }
 
-struct ClusterService {
+#[derive(Clone)]
+struct ClientApi {
     events: mpsc::Sender<Event>,
 }
 
-impl ClusterService {
+impl ClientApi {
+    async fn propose(&self, op: Op) -> Result<Response<Reply>, Status> {
+        let command = Command {
+            client_id: 0,
+            op_id: 0,
+            op: Some(op),
+            now_ms: 0,
+        };
+        self.ask(|tx| Event::Propose(command, Proposed::Broker(tx)))
+            .await
+    }
+
     async fn ask<T>(
         &self,
         make: impl FnOnce(oneshot::Sender<T>) -> Event,
@@ -321,13 +383,25 @@ impl ClusterService {
 }
 
 #[tonic::async_trait]
-impl Cluster for ClusterService {
+impl Cluster for ClientApi {
     async fn put(&self, request: Request<PutRequest>) -> Result<Response<PutResponse>, Status> {
-        self.ask(|tx| Event::Put(request.into_inner(), tx)).await
+        let request = request.into_inner();
+        let command = Command {
+            client_id: request.client_id,
+            op_id: request.op_id,
+            op: Some(Op::Put(Put {
+                key: request.key,
+                value: request.value,
+            })),
+            now_ms: 0,
+        };
+        self.ask(|tx| Event::Propose(command, Proposed::Put(tx)))
+            .await
     }
 
     async fn get(&self, request: Request<GetRequest>) -> Result<Response<GetResponse>, Status> {
-        self.ask(|tx| Event::Get(request.into_inner(), tx)).await
+        let key = request.into_inner().key;
+        self.ask(|tx| Event::Read(Query::Get(key, tx))).await
     }
 
     async fn change_membership(
@@ -340,6 +414,47 @@ impl Cluster for ClusterService {
 
     async fn status(&self, _: Request<StatusRequest>) -> Result<Response<StatusResponse>, Status> {
         self.ask(Event::Status).await
+    }
+}
+
+#[tonic::async_trait]
+impl Broker for ClientApi {
+    async fn create_topic(&self, request: Request<CreateTopic>) -> Result<Response<Reply>, Status> {
+        self.propose(Op::CreateTopic(request.into_inner())).await
+    }
+
+    async fn produce(&self, request: Request<Produce>) -> Result<Response<Reply>, Status> {
+        self.propose(Op::Produce(request.into_inner())).await
+    }
+
+    async fn fetch(&self, request: Request<Fetch>) -> Result<Response<Reply>, Status> {
+        let fetch = request.into_inner();
+        self.ask(|tx| Event::Read(Query::Fetch(fetch, tx))).await
+    }
+
+    async fn join_group(&self, request: Request<JoinGroup>) -> Result<Response<Reply>, Status> {
+        self.propose(Op::JoinGroup(request.into_inner())).await
+    }
+
+    async fn heartbeat(&self, request: Request<Heartbeat>) -> Result<Response<Reply>, Status> {
+        self.propose(Op::Heartbeat(request.into_inner())).await
+    }
+
+    async fn leave_group(&self, request: Request<LeaveGroup>) -> Result<Response<Reply>, Status> {
+        self.propose(Op::LeaveGroup(request.into_inner())).await
+    }
+
+    async fn commit_offset(
+        &self,
+        request: Request<CommitOffset>,
+    ) -> Result<Response<Reply>, Status> {
+        self.propose(Op::CommitOffset(request.into_inner())).await
+    }
+
+    async fn fetch_offset(&self, request: Request<FetchOffset>) -> Result<Response<Reply>, Status> {
+        let fetch = request.into_inner();
+        self.ask(|tx| Event::Read(Query::FetchOffset(fetch, tx)))
+            .await
     }
 }
 
@@ -385,7 +500,7 @@ impl ClusterNode {
             next_read: 0,
             group_commit: config.group_commit,
             proposals: Vec::new(),
-            puts: BTreeMap::new(),
+            proposed: BTreeMap::new(),
             reads: BTreeMap::new(),
             ready: Vec::new(),
             change: None,
@@ -394,11 +509,13 @@ impl ClusterNode {
         let (shutdown, signal) = watch::channel(false);
         let mut client_signal = signal.clone();
         let mut peer_signal = signal;
+        let api = ClientApi {
+            events: events_tx.clone(),
+        };
         let client_server = Server::builder()
             .add_service(NodeServer::new(NodeService { node_id: config.id }))
-            .add_service(ClusterServer::new(ClusterService {
-                events: events_tx.clone(),
-            }))
+            .add_service(ClusterServer::new(api.clone()))
+            .add_service(BrokerServer::new(api))
             .serve_with_incoming_shutdown(TcpIncoming::from(client), async move {
                 let _ = client_signal.changed().await;
             });
@@ -439,9 +556,17 @@ impl ClusterNode {
     }
 }
 
-pub fn client(addr: &str) -> Result<ClusterClient<tonic::transport::Channel>, Box<dyn Error>> {
+fn channel(addr: &str) -> Result<Channel, Box<dyn Error>> {
     let endpoint = Endpoint::from_shared(format!("http://{addr}"))?
         .connect_timeout(Duration::from_millis(200))
         .timeout(Duration::from_millis(1000));
-    Ok(ClusterClient::new(endpoint.connect_lazy()))
+    Ok(endpoint.connect_lazy())
+}
+
+pub fn client(addr: &str) -> Result<ClusterClient<Channel>, Box<dyn Error>> {
+    Ok(ClusterClient::new(channel(addr)?))
+}
+
+pub fn broker_client(addr: &str) -> Result<BrokerClient<Channel>, Box<dyn Error>> {
+    Ok(BrokerClient::new(channel(addr)?))
 }
