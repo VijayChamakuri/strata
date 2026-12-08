@@ -29,7 +29,7 @@ flowchart LR
     api --> obs
 ```
 
-Status: M2: 3-node Raft in the deterministic simulator.
+Status: M3: fault injection, KV and linearizability checker.
 
 ## Quickstart
 
@@ -39,7 +39,15 @@ cargo run -p strata-server -- serve
 cargo run -p strata-server -- health 127.0.0.1:7101
 cargo run -p strata-server -- append 127.0.0.1:7101 hello
 cargo run -p strata-server -- read 127.0.0.1:7101 0 10
-cargo run -p strata-sim --release --example run_seeds -- --from 0 --count 100 --millis 5000 --out /tmp/strata-seeds.json
+cargo run -p strata-sim --release --example run_seeds -- --profile faults --from 0 --count 100 --millis 10000 --out /tmp/strata-seeds.json
+```
+
+## Replay a seed
+
+The simulator has not found a real bug yet. This replays the **injected** commit-without-majority bug, which exists only behind a cargo feature and is never counted as found; seed 0 reports the first violated property:
+
+```sh
+cargo run -p strata-sim --release --features strata-raft/injected-commit-without-majority --example run_seeds -- --profile faults --from 0 --count 1 --millis 10000 --out /tmp/strata-replay.json
 ```
 
 `serve` reads `STRATA_NODE_ID` (default 1), `STRATA_CLIENT_ADDR` (default 127.0.0.1:7101), `STRATA_DATA_DIR` (default ./data/node-1) and `STRATA_FSYNC` (always or never, default always); see `.env.example`.
@@ -48,4 +56,5 @@ cargo run -p strata-sim --release --example run_seeds -- --from 0 --count 100 --
 
 - [Blueprint](docs/design/blueprint.md)
 - [Architecture decisions](docs/adr/)
+- [Failure modes](docs/design/failure-modes.md)
 - [Contributor and agent rules](AGENTS.md)
