@@ -24,3 +24,19 @@ message CommandResult {
   bool found = 1;
   bytes value = 2;
 }
+
+message KvPair {
+  bytes key = 1;
+  bytes value = 2;
+}
+
+message Session {
+  uint64 client_id = 1;
+  uint64 op_id = 2;
+  CommandResult result = 3;
+}
+
+message KvSnapshot {
+  repeated KvPair pairs = 1;
+  repeated Session sessions = 2;
+}
