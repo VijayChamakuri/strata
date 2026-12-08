@@ -844,7 +844,9 @@ version = "0.0.0"
 dependencies = [
  "prost",
  "serde_json",
+ "strata-check",
  "strata-core",
+ "strata-kv",
  "strata-proto",
  "strata-raft",
 ]

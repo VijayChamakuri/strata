@@ -6,9 +6,12 @@ license.workspace = true
 
 [dependencies]
 prost.workspace = true
+strata-check.workspace = true
 strata-core.workspace = true
+strata-kv.workspace = true
 strata-proto.workspace = true
 strata-raft.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+

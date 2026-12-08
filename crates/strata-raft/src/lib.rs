@@ -166,6 +166,10 @@ impl<D: Disk> Raft<D> {
         &self.terms
     }
 
+    pub fn disk_mut(&mut self) -> &mut D {
+        self.log.disk_mut()
+    }
+
     pub fn into_disk(self) -> D {
         self.log.into_disk()
     }
