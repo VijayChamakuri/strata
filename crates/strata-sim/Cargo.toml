@@ -1,0 +1,8 @@
+[package]
+name = "strata-sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+strata-core.workspace = true
