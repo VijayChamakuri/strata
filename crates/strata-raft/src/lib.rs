@@ -219,6 +219,12 @@ impl<D: Disk> Raft<D> {
         let mut configs = vec![(index, base)];
         let mut terms = Vec::new();
         for (offset, record) in log.read(index, usize::MAX)? {
+            if offset != index + terms.len() as u64 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("raft log has a gap before offset {offset}"),
+                ));
+            }
             let entry = record_entry(&record);
             if entry.config {
                 configs.push((offset + 1, Membership::decode(entry.data.as_slice())?));

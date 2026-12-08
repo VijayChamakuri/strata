@@ -229,6 +229,33 @@ fn append_entries_are_capped() {
 }
 
 #[test]
+fn log_with_a_missing_middle_segment_fails_to_open() {
+    let config = RaftConfig {
+        log: LogConfig {
+            segment_bytes: 64,
+            ..LogConfig::default()
+        },
+        ..RaftConfig::default()
+    };
+    let mut node = Raft::open(1, voters(&[1, 2, 3]), SimDisk::default(), config).unwrap();
+    let entries = [(1, "a"), (1, "b"), (1, "c"), (1, "d"), (1, "e")];
+    node.step(0, append(1, 2, (0, 0), &entries, 0)).unwrap();
+    let mut disk = node.into_disk();
+    let segments: Vec<String> = disk
+        .list()
+        .unwrap()
+        .into_iter()
+        .filter(|name| name.ends_with(".log"))
+        .collect();
+    assert!(segments.len() >= 3, "{segments:?}");
+    disk.remove(&segments[1]).unwrap();
+    let err = Raft::open(1, voters(&[1, 2, 3]), disk, config)
+        .err()
+        .unwrap();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+}
+
+#[test]
 fn node_id_zero_is_rejected() {
     let err = Raft::open(0, voters(&[1]), SimDisk::default(), RaftConfig::default())
         .err()

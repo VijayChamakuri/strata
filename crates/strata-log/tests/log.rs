@@ -19,11 +19,13 @@ fn read_all(log: &Log<SimDisk>) -> Vec<(u64, Vec<u8>)> {
     log.read(0, usize::MAX).unwrap()
 }
 
-fn frame(payload: &[u8]) -> Vec<u8> {
+fn frame(offset: u64, payload: &[u8]) -> Vec<u8> {
     let len = (payload.len() as u32).to_le_bytes();
-    let crc = crc32c::crc32c_append(crc32c::crc32c(&len), payload);
+    let crc = crc32c::crc32c_append(crc32c::crc32c(&len), &offset.to_le_bytes());
+    let crc = crc32c::crc32c_append(crc, payload);
     let mut frame = len.to_vec();
     frame.extend_from_slice(&crc.to_le_bytes());
+    frame.extend_from_slice(&offset.to_le_bytes());
     frame.extend_from_slice(payload);
     frame
 }
@@ -98,8 +100,8 @@ fn crash_with_fsync_never_recovers_a_prefix() {
 
 #[test]
 fn torn_tail_of_last_segment_is_truncated() {
-    let partial = frame(b"partial-record")[..11].to_vec();
-    let mut bad_crc = frame(b"bad-crc");
+    let partial = frame(10, b"partial-record")[..19].to_vec();
+    let mut bad_crc = frame(10, b"bad-crc");
     *bad_crc.last_mut().unwrap() ^= 0xFF;
     for tail in [partial, bad_crc, vec![1, 2, 3]] {
         let mut disk = log_with(10, FsyncPolicy::Always).into_disk();
@@ -135,10 +137,10 @@ fn zero_filled_tail_is_truncated() {
 fn corrupt_record_before_the_tail_is_an_error() {
     let mut disk = log_with(10, FsyncPolicy::Always).into_disk();
     let last = disk.list().unwrap().pop().unwrap();
-    let mut bad_crc = frame(b"bad-crc");
+    let mut bad_crc = frame(10, b"bad-crc");
     *bad_crc.last_mut().unwrap() ^= 0xFF;
     disk.append(&last, &bad_crc).unwrap();
-    disk.append(&last, &frame(b"valid-after")).unwrap();
+    disk.append(&last, &frame(11, b"valid-after")).unwrap();
     let err = Log::open(disk, config(FsyncPolicy::Always)).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
 }
@@ -154,23 +156,37 @@ fn corruption_in_an_earlier_segment_is_an_error() {
 }
 
 #[test]
-fn missing_middle_segment_is_an_error() {
-    let disk = log_with(10, FsyncPolicy::Always).into_disk();
-    let mut gapped = SimDisk::default();
-    for (_, name) in disk
-        .list()
-        .unwrap()
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| *i != 1)
-    {
-        let bytes = disk
-            .read_at(name, 0, disk.len(name).unwrap() as usize)
-            .unwrap();
-        gapped.append(name, &bytes).unwrap();
-    }
-    let err = Log::open(gapped, config(FsyncPolicy::Always)).unwrap_err();
+fn offset_at_or_below_its_predecessor_is_an_error() {
+    let mut disk = log_with(10, FsyncPolicy::Always).into_disk();
+    let last = disk.list().unwrap().pop().unwrap();
+    disk.append(&last, &frame(4, b"again")).unwrap();
+    disk.append(&last, &frame(10, b"after")).unwrap();
+    let err = Log::open(disk, config(FsyncPolicy::Always)).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn explicit_offsets_keep_their_gaps_across_reopen() {
+    let mut log = Log::open(SimDisk::default(), config(FsyncPolicy::Always)).unwrap();
+    for offset in [3, 4, 9, 20, 21, 40] {
+        log.append_at(offset, &value(offset)).unwrap();
+    }
+    let log = Log::open(log.into_disk(), config(FsyncPolicy::Always)).unwrap();
+    assert_eq!((log.first_offset(), log.next_offset()), (3, 41));
+    assert_eq!(
+        log.read(5, 2).unwrap(),
+        vec![(9, value(9)), (20, value(20))]
+    );
+}
+
+#[test]
+fn sync_makes_unsynced_appends_in_every_segment_durable() {
+    let mut log = log_with(20, FsyncPolicy::Never);
+    log.sync().unwrap();
+    let mut disk = log.into_disk();
+    disk.crash();
+    let log = Log::open(disk, config(FsyncPolicy::Never)).unwrap();
+    assert_eq!(read_all(&log).len(), 20);
 }
 
 #[test]
