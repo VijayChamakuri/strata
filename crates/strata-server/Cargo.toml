@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 strata-core.workspace = true
+strata-log.workspace = true
 strata-proto.workspace = true
 tokio.workspace = true
 tonic.workspace = true
