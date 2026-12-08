@@ -16,6 +16,27 @@ fn git(args: &[&str]) -> Result<String, Box<dyn Error>> {
     Ok(String::from_utf8(output.stdout)?.trim().to_string())
 }
 
+fn cpu() -> String {
+    Command::new("sysctl")
+        .args(["-n", "machdep.cpu.brand_string"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|name| name.trim().to_string())
+        .or_else(|| {
+            fs::read_to_string("/proc/cpuinfo")
+                .ok()?
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix("model name")
+                        .and_then(|rest| rest.split(':').nth(1))
+                        .map(|name| name.trim().to_string())
+                })
+        })
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let command: Vec<String> = env::args().collect();
     let (mut profile, mut from, mut count, mut millis, mut out) = (None, None, None, None, None);
@@ -83,6 +104,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         "git_dirty": dirty,
         "os": env::consts::OS,
         "arch": env::consts::ARCH,
+        "cpu": cpu(),
         "profile": profile.name(),
         "seed_from": from,
         "seed_count": count,
