@@ -1,0 +1,34 @@
+[package]
+name = "strata-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+prost = "0.14.6"
+strata-core = { path = "../crates/strata-core" }
+strata-log = { path = "../crates/strata-log" }
+strata-proto = { path = "../crates/strata-proto" }
+strata-raft = { path = "../crates/strata-raft" }
+strata-sim = { path = "../crates/strata-sim" }
+
+[workspace]
+
+[[bin]]
+name = "log_frames"
+path = "fuzz_targets/log_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "raft_step"
+path = "fuzz_targets/raft_step.rs"
+test = false
+doc = false
+bench = false

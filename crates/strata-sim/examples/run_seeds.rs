@@ -63,6 +63,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let config = SimConfig { millis, profile };
 
     let mut violations = Vec::new();
+    let mut unknown_seeds = Vec::new();
     let mut first_leader = Vec::new();
     let mut totals = Stats::default();
     let (mut checked_ok, mut checked_violation, mut checked_unknown) = (0, 0, 0);
@@ -89,7 +90,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         match report.linearizability {
             Some(Outcome::Ok) => checked_ok += 1,
             Some(Outcome::Violation { .. }) => checked_violation += 1,
-            Some(Outcome::Unknown { .. }) => checked_unknown += 1,
+            Some(Outcome::Unknown { .. }) => {
+                checked_unknown += 1;
+                unknown_seeds.push(seed);
+            }
             None => {}
         }
         first_leader.extend(report.first_leader_ms);
@@ -137,6 +141,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             "ok": checked_ok,
             "violation": checked_violation,
             "unknown": checked_unknown,
+            "unknown_seeds": unknown_seeds,
         },
         "violation_count": violations.len(),
         "violations": violations,
