@@ -15,3 +15,6 @@ strata-raft.workspace = true
 [dev-dependencies]
 serde_json.workspace = true
 
+[[test]]
+name = "injected"
+required-features = ["strata-raft/injected-commit-without-majority"]

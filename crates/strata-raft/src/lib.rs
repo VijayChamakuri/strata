@@ -308,6 +308,10 @@ impl<D: Disk> Raft<D> {
             return Ok(());
         }
         self.append_record(self.term, &data)?;
+        #[cfg(feature = "injected-commit-without-majority")]
+        {
+            self.commit = self.last_index();
+        }
         for peer in self.peers.clone() {
             self.send_append(peer)?;
         }
