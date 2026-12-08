@@ -1,5 +1,5 @@
 use strata_proto::v1::{Heartbeat, LeaveGroup, Put};
-use strata_sim::SimDisk;
+use strata_sim::{DiskFaults, SimDisk};
 
 use super::*;
 
@@ -380,4 +380,40 @@ fn compaction_drops_superseded_records_and_expired_tombstones_only_in_compact_to
         .apply(13, &produce("s", Some(0), "d", &["1"]))
         .unwrap();
     assert_eq!(reply.offset, 11);
+}
+
+#[test]
+fn power_cut_while_installing_a_shipped_snapshot_is_repaired_on_restart() {
+    let mut leader = machine(&SimDisk::default());
+    let batch = produce("t", Some(0), "k", &["a", "b", "c", "d", "e", "f", "g"]);
+    apply_all(&mut leader, &[create("t", 1, false), batch]);
+    let snapshot = leader.snapshot().unwrap();
+    let shipped = leader.ship(&snapshot).unwrap();
+    leader
+        .apply(3, &produce("t", Some(0), "k", &["h"]))
+        .unwrap();
+    let faults = DiskFaults {
+        torn_writes: true,
+        fsync_lie_per_mille: 0,
+    };
+    let mut cut = 0;
+    for ops in 0..8 {
+        let mut disk = SimDisk::with_faults(ops, faults);
+        let mut follower = machine(&disk);
+        disk.fail_after(ops);
+        cut += u32::from(follower.restore(&shipped).is_err());
+        disk.crash();
+        let mut follower = machine(&disk);
+        follower.restore(&shipped).unwrap();
+        follower
+            .apply(3, &produce("t", Some(0), "k", &["h"]))
+            .unwrap();
+        assert_eq!(
+            contents(&follower, "t", 0),
+            contents(&leader, "t", 0),
+            "{ops}"
+        );
+        assert_eq!(follower.state(), leader.state());
+    }
+    assert!(cut > 0);
 }
