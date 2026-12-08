@@ -179,3 +179,35 @@ fn leader_commits_only_entries_from_its_own_term_by_majority() {
         vec![apply(1, "old"), apply(2, "")]
     );
 }
+
+#[test]
+fn append_entries_are_capped() {
+    let mut node = Raft::open(
+        1,
+        vec![2],
+        SimDisk::default(),
+        RaftConfig {
+            max_entries_per_append: 3,
+            ..RaftConfig::default()
+        },
+    )
+    .unwrap();
+    let deadline = node.election_deadline;
+    node.step(deadline, Input::Tick).unwrap();
+    node.step(deadline, message(2, vote_response(1, true)))
+        .unwrap();
+    for i in 0..5 {
+        node.step(deadline, Input::Propose(vec![i])).unwrap();
+    }
+    let outputs = node.step(deadline + 100, Input::Tick).unwrap();
+    let Some(Output::Send {
+        message: RaftMessage {
+            message: Some(Message::AppendEntries(append)),
+        },
+        ..
+    }) = outputs.first()
+    else {
+        panic!("expected AppendEntries, got {outputs:?}");
+    };
+    assert_eq!((append.prev_log_index, append.entries.len()), (0, 3));
+}

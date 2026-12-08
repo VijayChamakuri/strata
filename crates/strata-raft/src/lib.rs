@@ -20,6 +20,7 @@ pub struct RaftConfig {
     pub heartbeat_ms: u64,
     pub election_min_ms: u64,
     pub election_max_ms: u64,
+    pub max_entries_per_append: usize,
     pub log: LogConfig,
 }
 
@@ -30,6 +31,7 @@ impl Default for RaftConfig {
             heartbeat_ms: 50,
             election_min_ms: 150,
             election_max_ms: 300,
+            max_entries_per_append: 64,
             log: LogConfig::default(),
         }
     }
@@ -263,7 +265,7 @@ impl<D: Disk> Raft<D> {
         let prev = self.next_index[&peer] - 1;
         let entries = self
             .log
-            .read(prev, usize::MAX)?
+            .read(prev, self.config.max_entries_per_append)?
             .into_iter()
             .map(|(_, record)| Entry {
                 term: record_term(&record),
