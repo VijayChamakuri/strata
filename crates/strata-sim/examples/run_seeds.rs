@@ -56,6 +56,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         totals.indeterminate += stats.indeterminate;
         totals.failed += stats.failed;
         totals.duplicates_suppressed += stats.duplicates_suppressed;
+        totals.snapshots += stats.snapshots;
+        totals.install_snapshots += stats.install_snapshots;
         match report.linearizability {
             Some(Outcome::Ok) => checked_ok += 1,
             Some(Outcome::Violation { .. }) => checked_violation += 1,
@@ -93,6 +95,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         "ops_indeterminate": totals.indeterminate,
         "ops_failed": totals.failed,
         "duplicates_suppressed": totals.duplicates_suppressed,
+        "snapshots": totals.snapshots,
+        "install_snapshots_sent": totals.install_snapshots,
         "checker": {
             "ok": checked_ok,
             "violation": checked_violation,

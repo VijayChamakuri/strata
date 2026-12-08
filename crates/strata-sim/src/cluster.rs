@@ -7,6 +7,7 @@ use strata_check::{Kind, Operation, Outcome};
 use strata_core::{Network, NodeId, SplitMix64};
 use strata_kv::Kv;
 use strata_proto::v1::command::Op;
+use strata_proto::v1::raft_message::Message as RaftMessageKind;
 use strata_proto::v1::{Command, Get, Put, RaftMessage};
 use strata_raft::{Input, Output, Raft, RaftConfig};
 
@@ -31,6 +32,7 @@ const RESTART: u8 = 9;
 const PARTITION: u8 = 10;
 const HEAL: u8 = 11;
 const RETRY: u8 = 12;
+const RESTORE: u8 = 13;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
@@ -101,6 +103,8 @@ pub struct Stats {
     pub indeterminate: u64,
     pub failed: u64,
     pub duplicates_suppressed: u64,
+    pub snapshots: u64,
+    pub install_snapshots: u64,
 }
 
 pub struct Report {
@@ -120,7 +124,7 @@ struct Node {
     restart_at: u64,
     crash_by: Option<u64>,
     kv: Kv,
-    applied: Vec<Vec<u8>>,
+    applied: u64,
 }
 
 struct Pending {
@@ -154,7 +158,10 @@ pub struct Simulation {
     trace: Vec<u8>,
     leaders: BTreeMap<u64, NodeId>,
     committed: Vec<u64>,
+    max_commit: u64,
     canonical: Vec<Vec<u8>>,
+    reference: Kv,
+    states: Vec<Vec<u8>>,
     history: Vec<Operation>,
     seen_ops: BTreeSet<(u64, u64)>,
     seq: u64,
@@ -171,6 +178,7 @@ impl Simulation {
         network.set_faults(config.profile.network_faults());
         let raft_config = RaftConfig {
             seed: master.next_u64(),
+            snapshot_every: 20 + master.next_u64() % 50,
             ..RaftConfig::default()
         };
         let mut rng = SplitMix64::new(master.next_u64());
@@ -189,7 +197,7 @@ impl Simulation {
                     restart_at: 0,
                     crash_by: None,
                     kv: Kv::default(),
-                    applied: Vec::new(),
+                    applied: 0,
                 }
             })
             .collect();
@@ -215,7 +223,10 @@ impl Simulation {
             trace: Vec::new(),
             leaders: BTreeMap::new(),
             committed: Vec::new(),
+            max_commit: 0,
             canonical: Vec::new(),
+            reference: Kv::default(),
+            states: Vec::new(),
             history: Vec::new(),
             seen_ops: BTreeSet::new(),
             seq: 0,
@@ -430,7 +441,7 @@ impl Simulation {
             let node = &mut self.nodes[i];
             node.raft = Some(raft);
             node.kv = Kv::default();
-            node.applied.clear();
+            node.applied = 0;
             self.network.set_down(id, false);
             self.changed = true;
             self.record(now, id, RESTART, &[]);
@@ -573,21 +584,60 @@ impl Simulation {
         for output in outputs {
             match output {
                 Output::Send { to, message } => {
+                    if let Some(RaftMessageKind::InstallSnapshot(_)) = message.message {
+                        self.stats.install_snapshots += 1;
+                    }
                     let bytes = message.encode_to_vec();
                     self.record(now, id, SEND, &[&to.to_le_bytes(), &bytes]);
                     self.nodes[i].endpoint.send(to, bytes);
                 }
                 Output::Apply { index, data } => self.apply(now, i, index, data)?,
+                Output::Restore { index, data } => self.restore(now, i, index, &data)?,
                 Output::NotLeader { leader } => not_leader = Some(leader),
             }
         }
+        let node = &self.nodes[i];
+        if let Some(raft) = &node.raft
+            && node.applied >= raft.snapshot_index() + self.raft_config.snapshot_every
+        {
+            let input = Input::Snapshot {
+                index: node.applied,
+                data: node.kv.snapshot(),
+            };
+            self.stats.snapshots += 1;
+            self.step(now, i, input)?;
+        }
         Ok(not_leader)
+    }
+
+    fn restore(&mut self, now: u64, i: usize, index: u64, data: &[u8]) -> Result<(), String> {
+        let id = self.nodes[i].id;
+        self.record(now, id, RESTORE, &[&index.to_le_bytes()]);
+        let node = &mut self.nodes[i];
+        node.kv = Kv::restore(data).expect("snapshot data is an encoded KvSnapshot");
+        node.applied = index;
+        self.check_state(now, i)
+    }
+
+    fn check_state(&self, now: u64, i: usize) -> Result<(), String> {
+        let node = &self.nodes[i];
+        if self.states.get(node.applied as usize - 1) != Some(&node.kv.snapshot()) {
+            return Err(self.violation(
+                now,
+                "applied-state",
+                format!(
+                    "node {} differs from a full replay at index {}",
+                    node.id, node.applied
+                ),
+            ));
+        }
+        Ok(())
     }
 
     fn apply(&mut self, now: u64, i: usize, index: u64, data: Vec<u8>) -> Result<(), String> {
         let id = self.nodes[i].id;
         self.record(now, id, APPLY, &[&index.to_le_bytes(), &data]);
-        if index != self.nodes[i].applied.len() as u64 + 1 {
+        if index != self.nodes[i].applied + 1 {
             return Err(self.violation(
                 now,
                 "apply-order",
@@ -611,6 +661,10 @@ impl Simulation {
                 {
                     self.stats.duplicates_suppressed += 1;
                 }
+                self.reference
+                    .apply(&data)
+                    .expect("log entries are encoded commands");
+                self.states.push(self.reference.snapshot());
                 self.canonical.push(data.clone());
             }
         }
@@ -619,7 +673,8 @@ impl Simulation {
             .apply(&data)
             .expect("log entries are encoded commands");
         let command = Command::decode(data.as_slice()).expect("log entries are encoded commands");
-        self.nodes[i].applied.push(data);
+        self.nodes[i].applied = index;
+        self.check_state(now, i)?;
         let Some(client) = command
             .client_id
             .checked_sub(1)
@@ -667,34 +722,62 @@ impl Simulation {
         }
         for (a, &(x_id, x)) in up.iter().enumerate() {
             for &(y_id, y) in &up[a + 1..] {
-                let (x, y) = (x.log_terms(), y.log_terms());
-                let shared = x.len().min(y.len());
-                if let Some(last) = (0..shared).rposition(|i| x[i] == y[i])
-                    && x[..last] != y[..last]
+                let low = x.snapshot_index().max(y.snapshot_index()) + 1;
+                let high = last_index(x).min(last_index(y));
+                let same = |i| term_of(x, i) == term_of(y, i);
+                if let Some(last) = (low..=high).rev().find(|&i| same(i))
+                    && (low..last).any(|i| !same(i))
                 {
                     return Err(self.violation(
                         now,
                         "log-matching",
                         format!(
-                            "nodes {x_id} and {y_id} match at index {} but differ before it",
-                            last + 1
+                            "nodes {x_id} and {y_id} match at index {last} but differ before it"
                         ),
                     ));
                 }
             }
         }
         for &(id, raft) in &up {
-            let terms = raft.log_terms();
-            let commit = raft.commit_index() as usize;
-            let shared = commit.min(self.committed.len());
-            if commit > terms.len() || terms[..shared] != self.committed[..shared] {
+            let (snapshot, commit) = (raft.snapshot_index(), raft.commit_index());
+            self.max_commit = self.max_commit.max(commit);
+            if commit > last_index(raft) {
                 return Err(self.violation(
                     now,
                     "committed-entry-stability",
-                    format!("node {id} lost or changed a committed entry"),
+                    format!("node {id} lost committed entries"),
                 ));
             }
-            self.committed.extend_from_slice(&terms[shared..commit]);
+            if self.committed.len() < commit as usize {
+                self.committed.resize(commit as usize, 0);
+            }
+            let known = std::iter::once((snapshot, raft.snapshot_term()))
+                .filter(|&(index, _)| index > 0)
+                .chain((snapshot + 1..=commit).map(|i| (i, term_of(raft, i))));
+            for (index, term) in known {
+                let slot = &mut self.committed[index as usize - 1];
+                if *slot != 0 && *slot != term {
+                    return Err(self.violation(
+                        now,
+                        "committed-entry-stability",
+                        format!("node {id} changed the committed entry at index {index}"),
+                    ));
+                }
+                *slot = term;
+            }
+        }
+        if let Some(&(id, raft)) = up
+            .iter()
+            .find(|(_, raft)| raft.snapshot_index() > self.max_commit)
+        {
+            return Err(self.violation(
+                now,
+                "snapshot-coverage",
+                format!(
+                    "node {id} has a snapshot at uncommitted index {}",
+                    raft.snapshot_index()
+                ),
+            ));
         }
         Ok(())
     }
@@ -712,19 +795,18 @@ impl Simulation {
                 "no leader at the end of the settle window",
             ));
         }
+        let first = &self.nodes[0];
         if let Some(node) = self
             .nodes
             .iter()
-            .find(|node| node.applied != self.nodes[0].applied)
+            .find(|node| (node.applied, node.kv.snapshot()) != (first.applied, first.kv.snapshot()))
         {
             return Err(self.violation(
                 end,
                 "liveness",
                 format!(
-                    "node {} applied {} entries, node 1 applied {}",
-                    node.id,
-                    node.applied.len(),
-                    self.nodes[0].applied.len()
+                    "node {} applied {} entries, node {} applied {}",
+                    node.id, node.applied, first.id, first.applied
                 ),
             ));
         }
@@ -734,4 +816,12 @@ impl Simulation {
 
 fn peers(id: NodeId) -> Vec<NodeId> {
     NODES.into_iter().filter(|&peer| peer != id).collect()
+}
+
+fn last_index(raft: &Raft<SimDisk>) -> u64 {
+    raft.snapshot_index() + raft.log_terms().len() as u64
+}
+
+fn term_of(raft: &Raft<SimDisk>, index: u64) -> u64 {
+    raft.log_terms()[(index - raft.snapshot_index() - 1) as usize]
 }
