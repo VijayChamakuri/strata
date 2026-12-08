@@ -156,10 +156,11 @@ impl<D: Disk> Machine<D> {
     }
 
     fn commit(&mut self, commit: CommitOffset) -> Reply {
-        let Some(group) = self.groups.get(&commit.group) else {
+        let topics = &self.topics;
+        let Some(group) = self.groups.get_mut(&commit.group) else {
             return reject("unknown group");
         };
-        let partitions = |topic: &str| self.topics[topic].partitions.len() as u32;
+        let partitions = |topic: &str| topics[topic].partitions.len() as u32;
         let owned = TopicPartition {
             topic: commit.topic.clone(),
             partition: commit.partition,
@@ -174,7 +175,6 @@ impl<D: Disk> Machine<D> {
         {
             return reject("not the partition owner");
         }
-        let group = self.groups.get_mut(&commit.group).expect("checked above");
         group
             .offsets
             .insert((commit.topic, commit.partition), commit.offset);
@@ -266,12 +266,9 @@ impl<D: Disk> Machine<D> {
         })
     }
 
-    fn partition(&self, topic: &str, partition: u32) -> Option<&Partition<D>> {
-        self.topics.get(topic)?.partitions.get(partition as usize)
-    }
-
     pub fn fetch(&self, fetch: &Fetch) -> io::Result<Reply> {
-        let Some(partition) = self.partition(&fetch.topic, fetch.partition) else {
+        let topic = self.topics.get(&fetch.topic);
+        let Some(partition) = topic.and_then(|t| t.partitions.get(fetch.partition as usize)) else {
             return Ok(reject("unknown topic or partition"));
         };
         Ok(Reply {
@@ -280,7 +277,7 @@ impl<D: Disk> Machine<D> {
         })
     }
 
-    fn encode(&self) -> MachineSnapshot {
+    pub fn state(&self) -> Vec<u8> {
         MachineSnapshot {
             kv: self.kv.snapshot(),
             topics: self
@@ -305,10 +302,7 @@ impl<D: Disk> Machine<D> {
                 .map(|(name, group)| group.state(name))
                 .collect(),
         }
-    }
-
-    pub fn state(&self) -> Vec<u8> {
-        self.encode().encode_to_vec()
+        .encode_to_vec()
     }
 
     pub fn snapshot(&mut self) -> io::Result<Vec<u8>> {

@@ -755,12 +755,7 @@ impl Simulation {
         let key = KEYS[self.rng.below(KEYS.len() as u64) as usize].to_vec();
         let puts_in = if self.partition_until.is_some() { 8 } else { 2 };
         if self.rng.below(puts_in) > 0 {
-            let read = Request::Read {
-                query: Query::Get(key.clone()),
-                read: 0,
-                ready: None,
-            };
-            return (read, Some((key, Kind::Get(None))));
+            return (read(Query::Get(key.clone())), Some((key, Kind::Get(None))));
         }
         let client = &self.clients[c];
         let value = format!("{}.{}", client.id, client.op_id).into_bytes();
@@ -815,13 +810,10 @@ impl Simulation {
                             topic,
                             partition,
                         };
-                        let query = Query::FetchOffset(fetch);
-                        let read = Request::Read {
-                            query,
-                            read: 0,
-                            ready: None,
-                        };
-                        (read, Some((key, Kind::Get(None))))
+                        (
+                            read(Query::FetchOffset(fetch)),
+                            Some((key, Kind::Get(None))),
+                        )
                     }
                     Some(&offset) if pick.is_multiple_of(2) => {
                         let fetch = Fetch {
@@ -830,12 +822,7 @@ impl Simulation {
                             offset,
                             max: 5,
                         };
-                        let read = Request::Read {
-                            query: Query::Fetch(fetch),
-                            read: 0,
-                            ready: None,
-                        };
-                        (read, None)
+                        (read(Query::Fetch(fetch)), None)
                     }
                     Some(&offset) => {
                         let commit = CommitOffset {
@@ -865,7 +852,7 @@ impl Simulation {
         (Request::Propose(Op::CreateTopic(create)), None)
     }
 
-    fn join(&mut self, c: usize, pick: u64) -> (Request, Option<(Vec<u8>, Kind)>) {
+    fn join(&self, c: usize, pick: u64) -> (Request, Option<(Vec<u8>, Kind)>) {
         let client = &self.clients[c];
         let join = JoinGroup {
             group: GROUP.to_string(),
@@ -1480,6 +1467,14 @@ fn initial_voters(id: NodeId) -> Vec<Member> {
 fn machine(disk: &SimDisk, config: BrokerConfig) -> Machine<SimDisk> {
     let topics = disk.scoped("topics").expect("SimDisk scopes never fail");
     Machine::new(topics, config)
+}
+
+fn read(query: Query) -> Request {
+    Request::Read {
+        query,
+        read: 0,
+        ready: None,
+    }
 }
 
 fn assigned(reply: &Reply) -> Vec<(String, u32)> {
