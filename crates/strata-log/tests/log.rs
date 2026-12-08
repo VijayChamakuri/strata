@@ -1,0 +1,157 @@
+use std::io;
+
+use strata_core::Disk;
+use strata_log::{FsyncPolicy, Log, LogConfig, segment_name};
+use strata_sim::SimDisk;
+
+fn config(fsync: FsyncPolicy) -> LogConfig {
+    LogConfig {
+        segment_bytes: 64,
+        fsync,
+    }
+}
+
+fn value(i: u64) -> Vec<u8> {
+    format!("value-{i}").into_bytes()
+}
+
+fn read_all(log: &Log<SimDisk>) -> Vec<(u64, Vec<u8>)> {
+    log.read(0, usize::MAX).unwrap()
+}
+
+fn frame(payload: &[u8]) -> Vec<u8> {
+    let mut frame = (payload.len() as u32).to_le_bytes().to_vec();
+    frame.extend_from_slice(&crc32c::crc32c(payload).to_le_bytes());
+    frame.extend_from_slice(payload);
+    frame
+}
+
+fn log_with(records: u64, fsync: FsyncPolicy) -> Log<SimDisk> {
+    let mut log = Log::open(SimDisk::default(), config(fsync)).unwrap();
+    for i in 0..records {
+        assert_eq!(log.append(&value(i)).unwrap(), i);
+    }
+    log
+}
+
+#[test]
+fn round_trip_across_segment_rolls() {
+    let disk = log_with(20, FsyncPolicy::Always).into_disk();
+    let segments = disk.list().unwrap();
+    assert!(segments.len() >= 5, "{segments:?}");
+    assert_eq!(segments[0], segment_name(0));
+
+    let log = Log::open(disk, config(FsyncPolicy::Always)).unwrap();
+    let expected: Vec<_> = (0..20).map(|i| (i, value(i))).collect();
+    assert_eq!(read_all(&log), expected);
+    assert_eq!(log.read(7, 3).unwrap(), expected[7..10]);
+    assert_eq!(log.read(18, 10).unwrap(), expected[18..]);
+    assert!(log.read(20, 10).unwrap().is_empty());
+    assert!(log.read(u64::MAX, 10).unwrap().is_empty());
+    assert!(log.read(3, 0).unwrap().is_empty());
+}
+
+#[test]
+fn oversized_record_gets_its_own_segment() {
+    let mut log = log_with(1, FsyncPolicy::Always);
+    let big = vec![7; 200];
+    assert_eq!(log.append(&big).unwrap(), 1);
+    assert_eq!(log.append(b"after").unwrap(), 2);
+    assert_eq!(log.read(1, 1).unwrap(), vec![(1, big)]);
+    let disk = log.into_disk();
+    assert_eq!(
+        disk.list().unwrap(),
+        vec![segment_name(0), segment_name(1), segment_name(2)]
+    );
+}
+
+#[test]
+fn crash_after_every_acknowledged_append_loses_nothing() {
+    for k in 0..=20 {
+        let mut disk = log_with(k, FsyncPolicy::Always).into_disk();
+        disk.crash();
+        let mut log = Log::open(disk, config(FsyncPolicy::Always)).unwrap();
+        let expected: Vec<_> = (0..k).map(|i| (i, value(i))).collect();
+        assert_eq!(read_all(&log), expected, "crash after {k} appends");
+        assert_eq!(log.append(b"next").unwrap(), k);
+    }
+}
+
+#[test]
+fn crash_with_fsync_never_recovers_a_prefix() {
+    let synced = log_with(9, FsyncPolicy::Always).into_disk();
+    let mut log = Log::open(synced, config(FsyncPolicy::Never)).unwrap();
+    for i in 9..30 {
+        assert_eq!(log.append(&value(i)).unwrap(), i);
+    }
+    let mut disk = log.into_disk();
+    disk.crash();
+    let mut log = Log::open(disk, config(FsyncPolicy::Never)).unwrap();
+    let recovered = read_all(&log);
+    assert!(recovered.len() >= 9);
+    let written: Vec<_> = (0..30).map(|i| (i, value(i))).collect();
+    assert_eq!(recovered, written[..recovered.len()]);
+    assert_eq!(log.append(b"next").unwrap(), recovered.len() as u64);
+}
+
+#[test]
+fn torn_tail_of_last_segment_is_truncated() {
+    let partial = frame(b"partial-record")[..11].to_vec();
+    let mut bad_crc = frame(b"bad-crc");
+    *bad_crc.last_mut().unwrap() ^= 0xFF;
+    for tail in [partial, bad_crc, vec![1, 2, 3]] {
+        let mut disk = log_with(10, FsyncPolicy::Always).into_disk();
+        let last = disk.list().unwrap().pop().unwrap();
+        disk.append(&last, &tail).unwrap();
+        let mut log = Log::open(disk, config(FsyncPolicy::Always)).unwrap();
+        assert_eq!(
+            read_all(&log),
+            (0..10).map(|i| (i, value(i))).collect::<Vec<_>>()
+        );
+        assert_eq!(log.append(b"next").unwrap(), 10);
+        assert_eq!(log.read(10, 1).unwrap(), vec![(10, b"next".to_vec())]);
+    }
+}
+
+#[test]
+fn corrupt_record_before_the_tail_is_an_error() {
+    let mut disk = log_with(10, FsyncPolicy::Always).into_disk();
+    let last = disk.list().unwrap().pop().unwrap();
+    let mut bad_crc = frame(b"bad-crc");
+    *bad_crc.last_mut().unwrap() ^= 0xFF;
+    disk.append(&last, &bad_crc).unwrap();
+    disk.append(&last, &frame(b"valid-after")).unwrap();
+    let err = Log::open(disk, config(FsyncPolicy::Always)).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn corruption_in_an_earlier_segment_is_an_error() {
+    let mut disk = log_with(10, FsyncPolicy::Always).into_disk();
+    let first = segment_name(0);
+    let len = disk.len(&first).unwrap();
+    disk.truncate(&first, len - 1).unwrap();
+    let err = Log::open(disk, config(FsyncPolicy::Always)).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn missing_segment_is_an_error() {
+    let disk = log_with(10, FsyncPolicy::Always).into_disk();
+    let mut gapped = SimDisk::default();
+    for name in disk.list().unwrap().iter().skip(1) {
+        let bytes = disk
+            .read_at(name, 0, disk.len(name).unwrap() as usize)
+            .unwrap();
+        gapped.append(name, &bytes).unwrap();
+    }
+    let err = Log::open(gapped, config(FsyncPolicy::Always)).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn fsync_policy_parses() {
+    assert_eq!("always".parse(), Ok(FsyncPolicy::Always));
+    assert_eq!("never".parse(), Ok(FsyncPolicy::Never));
+    assert!("sometimes".parse::<FsyncPolicy>().is_err());
+}

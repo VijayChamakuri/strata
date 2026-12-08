@@ -1,0 +1,222 @@
+use std::io;
+use std::str::FromStr;
+
+use strata_core::Disk;
+
+const HEADER_BYTES: u64 = 8;
+const SEGMENT_SUFFIX: &str = ".log";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FsyncPolicy {
+    #[default]
+    Always,
+    Never,
+}
+
+impl FromStr for FsyncPolicy {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "always" => Ok(Self::Always),
+            "never" => Ok(Self::Never),
+            other => Err(format!(
+                "fsync policy must be always or never, got {other:?}"
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct LogConfig {
+    pub segment_bytes: u64,
+    pub fsync: FsyncPolicy,
+}
+
+impl Default for LogConfig {
+    fn default() -> Self {
+        Self {
+            segment_bytes: 64 * 1024 * 1024,
+            fsync: FsyncPolicy::Always,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Segment {
+    name: String,
+    size: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Entry {
+    segment: usize,
+    position: u64,
+    len: u32,
+}
+
+#[derive(Debug)]
+pub struct Log<D: Disk> {
+    disk: D,
+    config: LogConfig,
+    segments: Vec<Segment>,
+    index: Vec<Entry>,
+    failed: bool,
+}
+
+pub fn segment_name(base: u64) -> String {
+    format!("{base:020}{SEGMENT_SUFFIX}")
+}
+
+fn corrupt(name: &str, position: u64, reason: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("{name}: {reason} at byte {position}"),
+    )
+}
+
+enum Frame {
+    Valid(u32),
+    Bad { torn_tail: bool },
+}
+
+fn parse_frame(data: &[u8], position: usize) -> Frame {
+    let rest = &data[position..];
+    let Some(header) = rest.get(..HEADER_BYTES as usize) else {
+        return Frame::Bad { torn_tail: true };
+    };
+    let len = u32::from_le_bytes(header[..4].try_into().unwrap());
+    let crc = u32::from_le_bytes(header[4..].try_into().unwrap());
+    let end = HEADER_BYTES as usize + len as usize;
+    match rest.get(HEADER_BYTES as usize..end) {
+        None => Frame::Bad { torn_tail: true },
+        Some(payload) if crc32c::crc32c(payload) == crc => Frame::Valid(len),
+        Some(_) => Frame::Bad {
+            torn_tail: end == rest.len(),
+        },
+    }
+}
+
+impl<D: Disk> Log<D> {
+    pub fn open(mut disk: D, config: LogConfig) -> io::Result<Self> {
+        let mut names: Vec<String> = disk
+            .list()?
+            .into_iter()
+            .filter(|name| name.ends_with(SEGMENT_SUFFIX))
+            .collect();
+        names.sort();
+        let mut segments = Vec::new();
+        let mut index = Vec::new();
+        for (i, name) in names.iter().enumerate() {
+            let base = name
+                .strip_suffix(SEGMENT_SUFFIX)
+                .and_then(|stem| stem.parse::<u64>().ok())
+                .filter(|base| segment_name(*base) == *name)
+                .ok_or_else(|| corrupt(name, 0, "unexpected segment name"))?;
+            if base != index.len() as u64 {
+                return Err(corrupt(
+                    name,
+                    0,
+                    "segment base does not follow previous segment",
+                ));
+            }
+            let size = disk.len(name)?;
+            let data = disk.read_at(name, 0, usize::try_from(size).map_err(io::Error::other)?)?;
+            let is_last = i + 1 == names.len();
+            let mut position = 0;
+            while position < data.len() {
+                match parse_frame(&data, position) {
+                    Frame::Valid(len) => {
+                        index.push(Entry {
+                            segment: i,
+                            position: position as u64,
+                            len,
+                        });
+                        position += HEADER_BYTES as usize + len as usize;
+                    }
+                    Frame::Bad { torn_tail: true } if is_last => {
+                        disk.truncate(name, position as u64)?;
+                        disk.sync(name)?;
+                        break;
+                    }
+                    Frame::Bad { .. } => {
+                        return Err(corrupt(name, position as u64, "corrupt record"));
+                    }
+                }
+            }
+            segments.push(Segment {
+                name: name.clone(),
+                size: position as u64,
+            });
+        }
+        Ok(Self {
+            disk,
+            config,
+            segments,
+            index,
+            failed: false,
+        })
+    }
+
+    pub fn append(&mut self, payload: &[u8]) -> io::Result<u64> {
+        if self.failed {
+            return Err(io::Error::other(
+                "log failed on an earlier write; reopen to recover",
+            ));
+        }
+        let len = u32::try_from(payload.len())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "record too large"))?;
+        let frame_bytes = HEADER_BYTES + u64::from(len);
+        let offset = self.index.len() as u64;
+        let roll = self.segments.last().is_none_or(|active| {
+            active.size > 0 && active.size + frame_bytes > self.config.segment_bytes
+        });
+        if roll {
+            self.segments.push(Segment {
+                name: segment_name(offset),
+                size: 0,
+            });
+        }
+        let mut frame = Vec::with_capacity(frame_bytes as usize);
+        frame.extend_from_slice(&len.to_le_bytes());
+        frame.extend_from_slice(&crc32c::crc32c(payload).to_le_bytes());
+        frame.extend_from_slice(payload);
+        let segment = self.segments.len() - 1;
+        let active = &mut self.segments[segment];
+        // After a failed write or fsync the on-disk tail is unknown; only reopen may repair it.
+        self.failed = true;
+        self.disk.append(&active.name, &frame)?;
+        if self.config.fsync == FsyncPolicy::Always {
+            self.disk.sync(&active.name)?;
+        }
+        self.failed = false;
+        self.index.push(Entry {
+            segment,
+            position: active.size,
+            len,
+        });
+        active.size += frame_bytes;
+        Ok(offset)
+    }
+
+    pub fn read(&self, from: u64, max: usize) -> io::Result<Vec<(u64, Vec<u8>)>> {
+        let start = usize::try_from(from)
+            .unwrap_or(usize::MAX)
+            .min(self.index.len());
+        let end = start.saturating_add(max).min(self.index.len());
+        (start..end)
+            .map(|offset| {
+                let entry = self.index[offset];
+                let name = &self.segments[entry.segment].name;
+                let payload =
+                    self.disk
+                        .read_at(name, entry.position + HEADER_BYTES, entry.len as usize)?;
+                Ok((offset as u64, payload))
+            })
+            .collect()
+    }
+
+    pub fn into_disk(self) -> D {
+        self.disk
+    }
+}
