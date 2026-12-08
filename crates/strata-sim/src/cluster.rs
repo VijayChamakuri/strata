@@ -364,7 +364,10 @@ impl Simulation {
         match self.partition_until {
             Some(until) if now >= until => self.heal(now),
             None if self.rng.below(1500) == 0 => {
-                let isolated = self.rng.below(slots + 1);
+                let isolated = match self.current_leader() {
+                    Some(l) if self.rng.below(3) > 0 => l as u64,
+                    _ => self.rng.below(slots + 1),
+                };
                 let groups: Vec<Vec<NodeId>> = if isolated == slots {
                     (1..=slots).map(|id| vec![id]).collect()
                 } else {
@@ -627,7 +630,8 @@ impl Simulation {
 
     fn start_op(&mut self, now: u64, c: usize) {
         let key = KEYS[self.rng.below(KEYS.len() as u64) as usize].to_vec();
-        let is_put = self.rng.below(2) == 0;
+        let puts_in = if self.partition_until.is_some() { 8 } else { 2 };
+        let is_put = self.rng.below(puts_in) == 0;
         let deadline = now + 400 + self.rng.below(201);
         let retries = self.rng.below(4);
         let client = &mut self.clients[c];
