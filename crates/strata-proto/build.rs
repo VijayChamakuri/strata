@@ -3,7 +3,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Build scripts are single-threaded, so mutating the environment is sound.
     unsafe { std::env::set_var("PROTOC", protoc) };
     tonic_prost_build::configure().compile_protos(
-        &["proto/strata/v1/node.proto", "proto/strata/v1/log.proto"],
+        &[
+            "proto/strata/v1/node.proto",
+            "proto/strata/v1/log.proto",
+            "proto/strata/v1/raft.proto",
+        ],
         &["proto"],
     )?;
     Ok(())
