@@ -54,3 +54,35 @@ cargo run -p strata-sim --release --example run_seeds -- --profile fsync-lies --
 
 - The `delay` profile reproduces the M2 run: 0 violations, and first leader at min 152, median 207, p99 424, max 685 virtual ms. Its 75 indeterminate ops were issued before the first leader existed and timed out.
 - The 14 `fsync-lies` violations (1.4% of runs) are 6 nodes that could not reopen their log, 6 runs where a node never caught up, and 2 runs where nodes applied different entries at one index. Raft assumes acknowledged syncs are durable, so these are expected and are not counted as bugs. See [failure modes](docs/design/failure-modes.md).
+
+## M4: snapshots, membership change, read-index reads, real transport
+
+### Simulator (virtual time)
+
+Each run is fully determined by its seed and profile. These numbers do not match M3: read-index gets, client retries, snapshots and the new bootstrap config entry change every schedule.
+
+| profile | seeds | virtual ms per run | runs | violations | checker ok / violation / unknown | crashes | partitions | membership changes | snapshots / InstallSnapshot sent | ops completed / indeterminate / failed | JSON |
+|---------|-------|-------------------:|-----:|-----------:|----------------------------------|--------:|-----------:|-------------------:|---------------------------------:|---------------------------------------:|------|
+| faults | 0-9999 | 10000 | 10,000 | 0 | 10,000 / 0 / 0 | 35,141 | 31,910 | 0 | 122,347 / 1,328,829 | 4,669,738 / 75,127 / 1,811,080 | [results/m4/faults-0-9999.json](results/m4/faults-0-9999.json) |
+| membership | 0-9999 | 10000 | 10,000 | 0 | 10,000 / 0 / 0 | 34,790 | 31,691 | 35,067 | 159,444 / 1,082,252 | 4,818,742 / 73,295 / 1,723,443 | [results/m4/membership-0-9999.json](results/m4/membership-0-9999.json) |
+
+Failed ops were rejected by every node they reached (not-leader answers), never entered a log, and are left out of the history.
+
+```sh
+cargo run -p strata-sim --release --example run_seeds -- --profile faults --from 0 --count 10000 --millis 10000 --out results/m4/faults-0-9999.json
+cargo run -p strata-sim --release --example run_seeds -- --profile membership --from 0 --count 10000 --millis 10000 --out results/m4/membership-0-9999.json
+```
+
+### Real sockets: Mac development check, not comparable to Linux results
+
+Three `strata serve` processes on 127.0.0.1 (ports 7101-7103 and 7111-7113) on an Apple M2, with fsync on every append and three clients running puts and gets throughout. Each round SIGKILLs the leader process, measures the recovery time, then restarts the killed process. Recovery time is measured from the SIGKILL of the leader to the first successful committed client write on the new leader.
+
+| kills | linearizability | lost acknowledged writes | terms with two leaders | ops completed / indeterminate | recovery min / median / p90 / max (ms) | JSON |
+|------:|-----------------|-------------------------:|-----------------------:|------------------------------:|---------------------------------------:|------|
+| 20 | ok | 0 | 0 | 5,391 / 149 | 182.4 / 236.5 / 282.7 / 384.5 | [results/m4/real-cluster-mac.json](results/m4/real-cluster-mac.json) |
+
+```sh
+cargo run -p strata-server --release --example real_cluster -- --kills 20 --out results/m4/real-cluster-mac.json
+```
+
+The recovery goal was a median under 1,000 ms; this run's median is 236.5 ms. With the 150-300 ms election timeout, most of the recovery time is the wait for followers to notice the leader is gone.
