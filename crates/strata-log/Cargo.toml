@@ -1,0 +1,15 @@
+[package]
+name = "strata-log"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+crc32c.workspace = true
+strata-core.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+strata-server.workspace = true
+strata-sim.workspace = true
+tempfile.workspace = true

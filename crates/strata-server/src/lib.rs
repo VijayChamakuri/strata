@@ -4,4 +4,4 @@ mod node;
 
 pub use clock::SystemClock;
 pub use disk::FsDisk;
-pub use node::{NodeService, health, serve};
+pub use node::{append, health, read, serve};
