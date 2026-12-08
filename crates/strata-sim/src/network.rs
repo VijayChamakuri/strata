@@ -2,9 +2,9 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use strata_core::{Clock, Envelope, Network, NodeId};
+use strata_core::{Clock, Envelope, Network, NodeId, SplitMix64};
 
-use crate::{SimClock, SplitMix64};
+use crate::SimClock;
 
 struct State {
     clock: SimClock,

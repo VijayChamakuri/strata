@@ -1,5 +1,9 @@
 use std::io;
 
+mod rng;
+
+pub use rng::SplitMix64;
+
 pub type NodeId = u64;
 
 pub trait Clock {
