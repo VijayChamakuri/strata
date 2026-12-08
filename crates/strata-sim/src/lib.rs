@@ -4,6 +4,6 @@ mod disk;
 mod network;
 
 pub use clock::SimClock;
-pub use cluster::{Report, SimConfig, Simulation};
-pub use disk::SimDisk;
-pub use network::{SimEndpoint, SimNetwork};
+pub use cluster::{Profile, Report, SimConfig, Simulation, Stats};
+pub use disk::{DiskFaults, SimDisk};
+pub use network::{NetworkFaults, NetworkStats, SimEndpoint, SimNetwork};

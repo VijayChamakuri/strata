@@ -20,6 +20,7 @@ pub struct RaftConfig {
     pub heartbeat_ms: u64,
     pub election_min_ms: u64,
     pub election_max_ms: u64,
+    pub max_entries_per_append: usize,
     pub log: LogConfig,
 }
 
@@ -30,6 +31,7 @@ impl Default for RaftConfig {
             heartbeat_ms: 50,
             election_min_ms: 150,
             election_max_ms: 300,
+            max_entries_per_append: 64,
             log: LogConfig::default(),
         }
     }
@@ -113,6 +115,12 @@ impl<D: Disk> Raft<D> {
         mut disk: D,
         config: RaftConfig,
     ) -> io::Result<Self> {
+        if id == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "node id 0 is reserved for no vote",
+            ));
+        }
         let (term, voted_for) = load_hard_state(&mut disk)?;
         let log = Log::open(disk, config.log)?;
         let terms = log
@@ -120,7 +128,7 @@ impl<D: Disk> Raft<D> {
             .iter()
             .map(|(_, record)| record_term(record))
             .collect();
-        let mut raft = Self {
+        Ok(Self {
             id,
             peers,
             config,
@@ -139,9 +147,7 @@ impl<D: Disk> Raft<D> {
             match_index: BTreeMap::new(),
             rng: SplitMix64::new(config.seed ^ id.wrapping_mul(0x9E37_79B9_7F4A_7C15)),
             outputs: Vec::new(),
-        };
-        raft.reset_election_deadline(0);
-        Ok(raft)
+        })
     }
 
     pub fn term(&self) -> u64 {
@@ -160,7 +166,19 @@ impl<D: Disk> Raft<D> {
         &self.terms
     }
 
+    pub fn disk_mut(&mut self) -> &mut D {
+        self.log.disk_mut()
+    }
+
+    pub fn into_disk(self) -> D {
+        self.log.into_disk()
+    }
+
     pub fn step(&mut self, now: u64, input: Input) -> io::Result<Vec<Output>> {
+        // A deadline of 0 means not yet armed, so a reopened node waits a full timeout.
+        if self.election_deadline == 0 {
+            self.reset_election_deadline(now);
+        }
         match input {
             Input::Tick => self.tick(now)?,
             Input::Message { from, message } => self.receive(now, from, message)?,
@@ -263,7 +281,7 @@ impl<D: Disk> Raft<D> {
         let prev = self.next_index[&peer] - 1;
         let entries = self
             .log
-            .read(prev, usize::MAX)?
+            .read(prev, self.config.max_entries_per_append)?
             .into_iter()
             .map(|(_, record)| Entry {
                 term: record_term(&record),
@@ -290,6 +308,10 @@ impl<D: Disk> Raft<D> {
             return Ok(());
         }
         self.append_record(self.term, &data)?;
+        #[cfg(feature = "injected-commit-without-majority")]
+        {
+            self.commit = self.last_index();
+        }
         for peer in self.peers.clone() {
             self.send_append(peer)?;
         }

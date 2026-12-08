@@ -5,7 +5,8 @@ use std::path::Path;
 use std::process::Command;
 
 use serde_json::json;
-use strata_sim::{SimConfig, Simulation};
+use strata_check::Outcome;
+use strata_sim::{Profile, SimConfig, Simulation, Stats};
 
 fn git(args: &[&str]) -> Result<String, Box<dyn Error>> {
     let output = Command::new("git").args(args).output()?;
@@ -17,12 +18,13 @@ fn git(args: &[&str]) -> Result<String, Box<dyn Error>> {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let command: Vec<String> = env::args().collect();
-    let (mut from, mut count, mut millis, mut out) = (None, None, None, None);
+    let (mut profile, mut from, mut count, mut millis, mut out) = (None, None, None, None, None);
     for pair in command[1..].chunks(2) {
         let [flag, value] = pair else {
             return Err(format!("missing value for {}", pair[0]).into());
         };
         match flag.as_str() {
+            "--profile" => profile = Some(value.parse::<Profile>()?),
             "--from" => from = Some(value.parse::<u64>()?),
             "--count" => count = Some(value.parse::<u64>()?),
             "--millis" => millis = Some(value.parse::<u64>()?),
@@ -30,22 +32,38 @@ fn main() -> Result<(), Box<dyn Error>> {
             other => return Err(format!("unknown flag {other}").into()),
         }
     }
-    let (Some(from), Some(count), Some(millis), Some(out)) = (from, count, millis, out) else {
-        return Err("usage: run_seeds --from N --count N --millis N --out PATH".into());
+    let (Some(profile), Some(from), Some(count), Some(millis), Some(out)) =
+        (profile, from, count, millis, out)
+    else {
+        return Err("usage: run_seeds --profile delay|faults|fsync-lies --from N --count N --millis N --out PATH".into());
     };
     let sha = git(&["rev-parse", "HEAD"])?;
     let dirty = !git(&["status", "--porcelain"])?.is_empty();
-    let config = SimConfig {
-        millis,
-        ..SimConfig::default()
-    };
+    let config = SimConfig { millis, profile };
 
     let mut violations = Vec::new();
     let mut first_leader = Vec::new();
+    let mut totals = Stats::default();
+    let (mut checked_ok, mut checked_violation, mut checked_unknown) = (0, 0, 0);
     for seed in from..from + count {
-        match Simulation::new(seed, config).run() {
-            Ok(report) => first_leader.push(report.first_leader_ms),
-            Err(message) => violations.push(json!({ "seed": seed, "message": message })),
+        let report = Simulation::new(seed, config).run();
+        let stats = report.stats;
+        totals.crashes += stats.crashes;
+        totals.partitions += stats.partitions;
+        totals.dropped += stats.dropped;
+        totals.duplicated += stats.duplicated;
+        totals.completed += stats.completed;
+        totals.indeterminate += stats.indeterminate;
+        match report.linearizability {
+            Some(Outcome::Ok) => checked_ok += 1,
+            Some(Outcome::Violation { .. }) => checked_violation += 1,
+            Some(Outcome::Unknown { .. }) => checked_unknown += 1,
+            None => {}
+        }
+        first_leader.extend(report.first_leader_ms);
+        if let Some(message) = report.violation {
+            println!("{message}");
+            violations.push(json!({ "seed": seed, "message": message }));
         }
     }
     first_leader.sort_unstable();
@@ -60,11 +78,22 @@ fn main() -> Result<(), Box<dyn Error>> {
         "git_dirty": dirty,
         "os": env::consts::OS,
         "arch": env::consts::ARCH,
+        "profile": profile.name(),
         "seed_from": from,
         "seed_count": count,
         "virtual_millis_per_run": millis,
-        "proposals_per_run": config.proposals,
         "runs": count,
+        "crashes": totals.crashes,
+        "partitions": totals.partitions,
+        "messages_dropped": totals.dropped,
+        "messages_duplicated": totals.duplicated,
+        "ops_completed": totals.completed,
+        "ops_indeterminate": totals.indeterminate,
+        "checker": {
+            "ok": checked_ok,
+            "violation": checked_violation,
+            "unknown": checked_unknown,
+        },
         "violation_count": violations.len(),
         "violations": violations,
         "first_leader_virtual_ms": {
@@ -80,8 +109,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     fs::write(&out, serde_json::to_string_pretty(&report)? + "\n")?;
     println!(
-        "{count} runs, {} violations, first leader ms {} -> {out}",
-        report["violation_count"], report["first_leader_virtual_ms"]
+        "{} {count} runs, {} violations, checker {checked_ok} ok / {checked_violation} violation / {checked_unknown} unknown -> {out}",
+        profile.name(),
+        report["violation_count"],
     );
     Ok(())
 }

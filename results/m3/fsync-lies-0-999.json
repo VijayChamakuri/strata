@@ -1,0 +1,101 @@
+{
+  "arch": "aarch64",
+  "checker": {
+    "ok": 986,
+    "unknown": 0,
+    "violation": 0
+  },
+  "command": [
+    "target/release/examples/run_seeds",
+    "--profile",
+    "fsync-lies",
+    "--from",
+    "0",
+    "--count",
+    "1000",
+    "--millis",
+    "10000",
+    "--out",
+    "results/m3/fsync-lies-0-999.json"
+  ],
+  "crashes": 3523,
+  "first_leader_virtual_ms": {
+    "max": 2766,
+    "median": 212,
+    "min": 152,
+    "p99": 1942,
+    "runs_measured": 1000
+  },
+  "git_dirty": false,
+  "git_sha": "2450dc9e8d8a089cafd467097b619cc3250241fd",
+  "messages_dropped": 422058,
+  "messages_duplicated": 44787,
+  "ops_completed": 458633,
+  "ops_indeterminate": 13141,
+  "os": "macos",
+  "partitions": 3161,
+  "profile": "fsync-lies",
+  "runs": 1000,
+  "seed_count": 1000,
+  "seed_from": 0,
+  "violation_count": 14,
+  "violations": [
+    {
+      "message": "seed 54 profile fsync-lies: recovery: node 3: 00000000000000000000.log: corrupt record at byte 10503 at 5815 ms",
+      "seed": 54
+    },
+    {
+      "message": "seed 91 profile fsync-lies: recovery: node 3: 00000000000000000000.log: corrupt record at byte 8459 at 4618 ms",
+      "seed": 91
+    },
+    {
+      "message": "seed 101 profile fsync-lies: liveness: node 2 applied 0 entries, node 1 applied 677 at 10000 ms",
+      "seed": 101
+    },
+    {
+      "message": "seed 103 profile fsync-lies: recovery: node 2: 00000000000000000000.log: corrupt record at byte 6910 at 5038 ms",
+      "seed": 103
+    },
+    {
+      "message": "seed 330 profile fsync-lies: state-machine-safety: node 2 applied a different entry at index 151 at 5529 ms",
+      "seed": 330
+    },
+    {
+      "message": "seed 343 profile fsync-lies: liveness: node 3 applied 0 entries, node 1 applied 682 at 10000 ms",
+      "seed": 343
+    },
+    {
+      "message": "seed 377 profile fsync-lies: recovery: node 3: 00000000000000000000.log: corrupt record at byte 7143 at 4275 ms",
+      "seed": 377
+    },
+    {
+      "message": "seed 393 profile fsync-lies: liveness: node 3 applied 0 entries, node 1 applied 487 at 10000 ms",
+      "seed": 393
+    },
+    {
+      "message": "seed 632 profile fsync-lies: liveness: node 2 applied 562 entries, node 1 applied 0 at 10000 ms",
+      "seed": 632
+    },
+    {
+      "message": "seed 736 profile fsync-lies: liveness: node 2 applied 0 entries, node 1 applied 560 at 10000 ms",
+      "seed": 736
+    },
+    {
+      "message": "seed 809 profile fsync-lies: recovery: node 3: 00000000000000000000.log: corrupt record at byte 5345 at 4183 ms",
+      "seed": 809
+    },
+    {
+      "message": "seed 829 profile fsync-lies: state-machine-safety: node 2 applied a different entry at index 95 at 4665 ms",
+      "seed": 829
+    },
+    {
+      "message": "seed 941 profile fsync-lies: recovery: node 1: 00000000000000000000.log: corrupt record at byte 7828 at 4541 ms",
+      "seed": 941
+    },
+    {
+      "message": "seed 958 profile fsync-lies: liveness: node 3 applied 0 entries, node 1 applied 479 at 10000 ms",
+      "seed": 958
+    }
+  ],
+  "virtual_millis_per_run": 10000
+}

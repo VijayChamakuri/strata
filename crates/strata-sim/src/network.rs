@@ -1,17 +1,46 @@
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use strata_core::{Clock, Envelope, Network, NodeId, SplitMix64};
 
 use crate::SimClock;
 
+#[derive(Clone, Copy, Default)]
+pub struct NetworkFaults {
+    pub drop_per_mille: u64,
+    pub duplicate_per_mille: u64,
+    pub spike_per_mille: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct NetworkStats {
+    pub dropped: u64,
+    pub duplicated: u64,
+}
+
 struct State {
     clock: SimClock,
     rng: SplitMix64,
     max_delay_ms: u64,
+    faults: NetworkFaults,
     next_seq: u64,
     in_flight: BTreeMap<(u64, u64), Envelope>,
+    groups: BTreeMap<NodeId, usize>,
+    down: BTreeSet<NodeId>,
+    stats: NetworkStats,
+}
+
+impl State {
+    fn chance(&mut self, per_mille: u64) -> bool {
+        per_mille > 0 && self.rng.below(1000) < per_mille
+    }
+
+    fn blocked(&self, envelope: &Envelope) -> bool {
+        self.down.contains(&envelope.to)
+            || (!self.groups.is_empty()
+                && self.groups.get(&envelope.from) != self.groups.get(&envelope.to))
+    }
 }
 
 #[derive(Clone)]
@@ -26,8 +55,12 @@ impl SimNetwork {
                 clock,
                 rng: SplitMix64::new(seed),
                 max_delay_ms: max_delay_ms.max(1),
+                faults: NetworkFaults::default(),
                 next_seq: 0,
                 in_flight: BTreeMap::new(),
+                groups: BTreeMap::new(),
+                down: BTreeSet::new(),
+                stats: NetworkStats::default(),
             })),
         }
     }
@@ -37,6 +70,35 @@ impl SimNetwork {
             id,
             network: self.clone(),
         }
+    }
+
+    pub fn set_faults(&self, faults: NetworkFaults) {
+        self.state.borrow_mut().faults = faults;
+    }
+
+    pub fn partition(&self, groups: &[&[NodeId]]) {
+        self.state.borrow_mut().groups = groups
+            .iter()
+            .enumerate()
+            .flat_map(|(group, nodes)| nodes.iter().map(move |&node| (node, group)))
+            .collect();
+    }
+
+    pub fn heal(&self) {
+        self.state.borrow_mut().groups.clear();
+    }
+
+    pub fn set_down(&self, id: NodeId, down: bool) {
+        let down_nodes = &mut self.state.borrow_mut().down;
+        if down {
+            down_nodes.insert(id);
+        } else {
+            down_nodes.remove(&id);
+        }
+    }
+
+    pub fn stats(&self) -> NetworkStats {
+        self.state.borrow().stats
     }
 }
 
@@ -48,30 +110,50 @@ pub struct SimEndpoint {
 impl Network for SimEndpoint {
     fn send(&mut self, to: NodeId, payload: Vec<u8>) {
         let state = &mut *self.network.state.borrow_mut();
-        let delay = 1 + state.rng.below(state.max_delay_ms);
-        let deliver_at = state.clock.now_ms() + delay;
-        let seq = state.next_seq;
-        state.next_seq += 1;
-        state.in_flight.insert(
-            (deliver_at, seq),
-            Envelope {
+        if state.chance(state.faults.drop_per_mille) {
+            state.stats.dropped += 1;
+            return;
+        }
+        let copies = if state.chance(state.faults.duplicate_per_mille) {
+            state.stats.duplicated += 1;
+            2
+        } else {
+            1
+        };
+        for _ in 0..copies {
+            let max_delay = if state.chance(state.faults.spike_per_mille) {
+                state.max_delay_ms * 10
+            } else {
+                state.max_delay_ms
+            };
+            let deliver_at = state.clock.now_ms() + 1 + state.rng.below(max_delay);
+            let seq = state.next_seq;
+            state.next_seq += 1;
+            let envelope = Envelope {
                 from: self.id,
                 to,
-                payload,
-            },
-        );
+                payload: payload.clone(),
+            };
+            state.in_flight.insert((deliver_at, seq), envelope);
+        }
     }
 
     fn recv(&mut self) -> Option<Envelope> {
-        let mut state = self.network.state.borrow_mut();
+        let state = &mut *self.network.state.borrow_mut();
         let now = state.clock.now_ms();
-        let key = state
-            .in_flight
-            .iter()
-            .take_while(|((at, _), _)| *at <= now)
-            .find(|(_, envelope)| envelope.to == self.id)
-            .map(|(key, _)| *key)?;
-        state.in_flight.remove(&key)
+        loop {
+            let key = state
+                .in_flight
+                .iter()
+                .take_while(|((at, _), _)| *at <= now)
+                .find(|(_, envelope)| envelope.to == self.id)
+                .map(|(key, _)| *key)?;
+            let envelope = state.in_flight.remove(&key)?;
+            if !state.blocked(&envelope) {
+                return Some(envelope);
+            }
+            state.stats.dropped += 1;
+        }
     }
 }
 
@@ -125,5 +207,86 @@ mod tests {
         let envelope = b.recv().unwrap();
         assert_eq!((envelope.from, envelope.payload), (1, b"ping".to_vec()));
         assert_eq!(a.recv(), None);
+    }
+
+    fn pair(seed: u64, faults: NetworkFaults) -> (SimClock, SimNetwork, SimEndpoint, SimEndpoint) {
+        let clock = SimClock::default();
+        let network = SimNetwork::new(seed, clock.clone(), 10);
+        network.set_faults(faults);
+        let (a, b) = (network.endpoint(1), network.endpoint(2));
+        (clock, network, a, b)
+    }
+
+    fn drain(clock: &SimClock, endpoint: &mut SimEndpoint, millis: u64) -> Vec<Vec<u8>> {
+        let mut received = Vec::new();
+        for _ in 0..millis {
+            clock.advance(1);
+            while let Some(envelope) = endpoint.recv() {
+                received.push(envelope.payload);
+            }
+        }
+        received
+    }
+
+    #[test]
+    fn drop_loses_messages() {
+        let faults = NetworkFaults {
+            drop_per_mille: 1000,
+            ..NetworkFaults::default()
+        };
+        let (clock, network, mut a, mut b) = pair(1, faults);
+        for i in 0..10 {
+            a.send(2, vec![i]);
+        }
+        assert!(drain(&clock, &mut b, 20).is_empty());
+        assert_eq!(network.stats().dropped, 10);
+    }
+
+    #[test]
+    fn duplicate_delivers_twice() {
+        let faults = NetworkFaults {
+            duplicate_per_mille: 1000,
+            ..NetworkFaults::default()
+        };
+        let (clock, network, mut a, mut b) = pair(2, faults);
+        a.send(2, b"x".to_vec());
+        assert_eq!(
+            drain(&clock, &mut b, 20),
+            vec![b"x".to_vec(), b"x".to_vec()]
+        );
+        assert_eq!(network.stats().duplicated, 1);
+    }
+
+    #[test]
+    fn delay_spikes_reorder_messages() {
+        let faults = NetworkFaults {
+            spike_per_mille: 500,
+            ..NetworkFaults::default()
+        };
+        let (clock, _, mut a, mut b) = pair(3, faults);
+        for i in 0..50 {
+            a.send(2, vec![i]);
+        }
+        let received = drain(&clock, &mut b, 101);
+        assert_eq!(received.len(), 50);
+        assert!(received.windows(2).any(|w| w[0] > w[1]));
+    }
+
+    #[test]
+    fn partition_and_down_drop_at_delivery_time() {
+        let (clock, network, mut a, mut b) = pair(4, NetworkFaults::default());
+        let mut c = network.endpoint(3);
+        a.send(2, b"before".to_vec());
+        network.partition(&[&[1], &[2, 3]]);
+        c.send(2, b"same side".to_vec());
+        assert_eq!(drain(&clock, &mut b, 20), vec![b"same side".to_vec()]);
+        network.heal();
+        a.send(2, b"healed".to_vec());
+        network.set_down(2, true);
+        assert!(drain(&clock, &mut b, 20).is_empty());
+        network.set_down(2, false);
+        a.send(2, b"up".to_vec());
+        assert_eq!(drain(&clock, &mut b, 20), vec![b"up".to_vec()]);
+        assert_eq!(network.stats().dropped, 2);
     }
 }
