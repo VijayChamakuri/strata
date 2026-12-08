@@ -463,3 +463,48 @@ fn node_without_a_config_never_campaigns() {
     assert!(node.step(10_000, Input::Tick).unwrap().is_empty());
     assert_eq!(node.term(), 0);
 }
+
+fn read_ack(from: NodeId, match_index: u64, read_round: u64) -> Input {
+    message(
+        from,
+        Message::AppendEntriesResponse(AppendEntriesResponse {
+            term: 1,
+            success: true,
+            match_index,
+            read_round,
+        }),
+    )
+}
+
+#[test]
+fn read_index_waits_for_a_heartbeat_round_and_refuses_on_a_follower() {
+    let mut leader = elected_leader();
+    let now = leader.election_deadline;
+    assert!(leader.step(now, Input::Read(7)).unwrap().is_empty());
+    let outputs = leader.step(now, ack(2, 1)).unwrap();
+    assert_eq!(leader.commit_index(), 1);
+    assert!(
+        outputs
+            .iter()
+            .all(|output| matches!(output, Output::Send { .. } | Output::Apply { .. }))
+    );
+    assert!(outputs.iter().any(|output| matches!(
+        output,
+        Output::Send {
+            message: RaftMessage {
+                message: Some(Message::AppendEntries(AppendEntries { read_round: 1, .. }))
+            },
+            ..
+        }
+    )));
+    assert!(leader.step(now, read_ack(3, 1, 0)).unwrap().is_empty());
+    assert_eq!(
+        leader.step(now, read_ack(3, 1, 1)).unwrap(),
+        vec![Output::ReadReady { id: 7, index: 1 }]
+    );
+    let mut follower = open(2, SimDisk::default());
+    assert_eq!(
+        follower.step(0, Input::Read(8)).unwrap(),
+        vec![Output::NotLeader { leader: None }]
+    );
+}

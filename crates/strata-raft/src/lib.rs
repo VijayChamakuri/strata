@@ -50,6 +50,7 @@ pub enum Input {
     Propose(Vec<u8>),
     Snapshot { index: u64, data: Vec<u8> },
     ChangeMembership(Vec<Member>),
+    Read(u64),
 }
 
 #[derive(Debug, PartialEq)]
@@ -59,6 +60,7 @@ pub enum Output {
     Restore { index: u64, data: Vec<u8> },
     NotLeader { leader: Option<NodeId> },
     ChangeRefused,
+    ReadReady { id: u64, index: u64 },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -89,6 +91,10 @@ pub struct Raft<D: Disk> {
     votes: BTreeSet<NodeId>,
     next_index: BTreeMap<NodeId, u64>,
     match_index: BTreeMap<NodeId, u64>,
+    waiting_reads: Vec<u64>,
+    reads: Vec<(u64, u64, u64)>,
+    read_round: u64,
+    acked_round: BTreeMap<NodeId, u64>,
     rng: SplitMix64,
     outputs: Vec<Output>,
 }
@@ -248,6 +254,10 @@ impl<D: Disk> Raft<D> {
             votes: BTreeSet::new(),
             next_index: BTreeMap::new(),
             match_index: BTreeMap::new(),
+            waiting_reads: Vec::new(),
+            reads: Vec::new(),
+            read_round: 0,
+            acked_round: BTreeMap::new(),
             rng: SplitMix64::new(config.seed ^ id.wrapping_mul(0x9E37_79B9_7F4A_7C15)),
             outputs,
         })
@@ -308,6 +318,7 @@ impl<D: Disk> Raft<D> {
             Input::Propose(data) => self.propose(data)?,
             Input::Snapshot { index, data } => self.take_snapshot(index, data)?,
             Input::ChangeMembership(voters) => self.change_membership(voters)?,
+            Input::Read(id) => self.read(id)?,
         }
         self.apply()?;
         Ok(std::mem::take(&mut self.outputs))
@@ -483,6 +494,9 @@ impl<D: Disk> Raft<D> {
         let next = self.last_index() + 1;
         self.next_index = self.peers().into_iter().map(|peer| (peer, next)).collect();
         self.match_index = self.peers().into_iter().map(|peer| (peer, 0)).collect();
+        self.acked_round.clear();
+        self.waiting_reads.clear();
+        self.reads.clear();
         self.append_own(Vec::new(), false)?;
         self.broadcast_append(now)
     }
@@ -505,7 +519,7 @@ impl<D: Disk> Raft<D> {
                 last_term: self.snapshot_term,
                 membership: Some(self.configs[0].1.clone()),
                 data: self.snapshot_data.clone(),
-                read_round: 0,
+                read_round: self.read_round,
             };
             self.send(peer, Message::InstallSnapshot(message));
             return Ok(());
@@ -523,7 +537,7 @@ impl<D: Disk> Raft<D> {
             prev_log_term,
             entries,
             leader_commit: self.commit,
-            read_round: 0,
+            read_round: self.read_round,
         };
         self.send(peer, Message::AppendEntries(message));
         Ok(())
@@ -551,6 +565,47 @@ impl<D: Disk> Raft<D> {
             self.send_append(peer)?;
         }
         Ok(())
+    }
+
+    fn read(&mut self, id: u64) -> io::Result<()> {
+        if self.not_leader() {
+            return Ok(());
+        }
+        if self.term_at(self.commit) == Some(self.term) {
+            self.start_read(id)
+        } else {
+            self.waiting_reads.push(id);
+            Ok(())
+        }
+    }
+
+    fn start_read(&mut self, id: u64) -> io::Result<()> {
+        if cfg!(feature = "injected-read-without-quorum") {
+            self.outputs.push(Output::ReadReady {
+                id,
+                index: self.commit,
+            });
+            return Ok(());
+        }
+        self.read_round += 1;
+        self.reads.push((id, self.commit, self.read_round));
+        for peer in self.peers() {
+            self.send_append(peer)?;
+        }
+        self.confirm_reads();
+        Ok(())
+    }
+
+    fn confirm_reads(&mut self) {
+        while let Some(&(id, index, round)) = self.reads.first() {
+            let acked =
+                |peer| peer == self.id || self.acked_round.get(&peer).is_some_and(|&r| r >= round);
+            if !quorum(self.membership(), acked) {
+                break;
+            }
+            self.reads.remove(0);
+            self.outputs.push(Output::ReadReady { id, index });
+        }
     }
 
     fn change_membership(&mut self, voters: Vec<Member>) -> io::Result<()> {
@@ -653,7 +708,7 @@ impl<D: Disk> Raft<D> {
 
     fn handle_append(&mut self, now: u64, from: NodeId, m: AppendEntries) -> io::Result<()> {
         if m.term < self.term {
-            self.send_append_response(from, false, 0);
+            self.send_append_response(from, false, 0, 0);
             return Ok(());
         }
         self.follow(now, m.leader_id);
@@ -661,7 +716,8 @@ impl<D: Disk> Raft<D> {
         if prev >= self.snapshot_index
             && (prev > self.last_index() || self.term_at(prev) != Some(m.prev_log_term))
         {
-            self.send_append_response(from, false, self.last_index().min(prev - 1));
+            let hint = self.last_index().min(prev - 1);
+            self.send_append_response(from, false, hint, m.read_round);
             return Ok(());
         }
         let last_new = prev + m.entries.len() as u64;
@@ -681,7 +737,7 @@ impl<D: Disk> Raft<D> {
             self.append_record(&entry)?;
         }
         self.commit = self.commit.max(m.leader_commit.min(last_new));
-        self.send_append_response(from, true, last_new);
+        self.send_append_response(from, true, last_new, m.read_round);
         Ok(())
     }
 
@@ -692,7 +748,7 @@ impl<D: Disk> Raft<D> {
         m: InstallSnapshot,
     ) -> io::Result<()> {
         if m.term < self.term {
-            self.send_append_response(from, false, 0);
+            self.send_append_response(from, false, 0, 0);
             return Ok(());
         }
         self.follow(now, m.leader_id);
@@ -716,16 +772,22 @@ impl<D: Disk> Raft<D> {
                 data: m.data,
             });
         }
-        self.send_append_response(from, true, m.last_index);
+        self.send_append_response(from, true, m.last_index, m.read_round);
         Ok(())
     }
 
-    fn send_append_response(&mut self, to: NodeId, success: bool, match_index: u64) {
+    fn send_append_response(
+        &mut self,
+        to: NodeId,
+        success: bool,
+        match_index: u64,
+        read_round: u64,
+    ) {
         let response = AppendEntriesResponse {
             term: self.term,
             success,
             match_index,
-            read_round: 0,
+            read_round,
         };
         self.send(to, Message::AppendEntriesResponse(response));
     }
@@ -734,6 +796,9 @@ impl<D: Disk> Raft<D> {
         if self.role != Role::Leader || m.term != self.term {
             return Ok(());
         }
+        let acked = self.acked_round.entry(from).or_insert(0);
+        *acked = (*acked).max(m.read_round);
+        self.confirm_reads();
         let (Some(&matched), Some(&next)) =
             (self.match_index.get(&from), self.next_index.get(&from))
         else {
@@ -761,6 +826,11 @@ impl<D: Disk> Raft<D> {
             if quorum(self.membership(), replicated) {
                 self.commit = index;
                 break;
+            }
+        }
+        if self.term_at(self.commit) == Some(self.term) {
+            for id in std::mem::take(&mut self.waiting_reads) {
+                self.start_read(id)?;
             }
         }
         let (latest, current) = self.configs.last().expect("there is always a base config");

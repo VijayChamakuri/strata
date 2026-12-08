@@ -6,6 +6,7 @@ license.workspace = true
 
 [features]
 injected-commit-without-majority = []
+injected-read-without-quorum = []
 
 [dependencies]
 crc32c.workspace = true
