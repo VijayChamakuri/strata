@@ -597,3 +597,50 @@ fn append_entries_at_index_zero_with_a_nonzero_term_is_refused() {
         vec![sent(1, append_response(1, false, 0))]
     );
 }
+
+#[test]
+fn restarted_node_campaigns_when_its_latest_config_makes_it_a_voter() {
+    let mut node = Raft::open(4, Vec::new(), SimDisk::default(), RaftConfig::default()).unwrap();
+    let configs = [
+        config_entry(1, &membership(&[1, 2, 3], &[])),
+        config_entry(1, &membership(&[1, 2, 4], &[1, 2, 3])),
+        config_entry(1, &membership(&[1, 2, 4], &[])),
+    ];
+    let append_configs = message(
+        1,
+        Message::AppendEntries(AppendEntries {
+            term: 1,
+            leader_id: 1,
+            prev_log_index: 0,
+            prev_log_term: 0,
+            entries: configs.to_vec(),
+            leader_commit: 3,
+            read_round: 0,
+        }),
+    );
+    node.step(0, append_configs).unwrap();
+    node.step(
+        1,
+        Input::Snapshot {
+            index: 1,
+            data: Vec::new(),
+        },
+    )
+    .unwrap();
+    let mut node = Raft::open(4, Vec::new(), node.into_disk(), RaftConfig::default()).unwrap();
+    assert_eq!(node.committed_membership().1, &membership(&[1, 2, 3], &[]));
+    node.step(0, Input::Tick).unwrap();
+    let outputs = node.step(10_000, Input::Tick).unwrap();
+    assert!(
+        outputs.iter().any(|o| matches!(
+            o,
+            Output::Send {
+                message: RaftMessage {
+                    message: Some(Message::RequestVote(_))
+                },
+                ..
+            }
+        )),
+        "{outputs:?}"
+    );
+}

@@ -485,7 +485,7 @@ impl<D: Disk> Raft<D> {
                 self.broadcast_append(now)?;
             }
         } else if now >= self.election_deadline {
-            if members(self.committed_membership().1).any(|id| id == self.id) {
+            if members(self.membership()).any(|id| id == self.id) {
                 self.start_election(now)?;
             } else {
                 self.reset_election_deadline(now);
