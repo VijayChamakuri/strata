@@ -1,0 +1,53 @@
+{
+  "arch": "aarch64",
+  "clients": 3,
+  "command": [
+    "target/release/examples/real_cluster",
+    "--kills",
+    "20",
+    "--out",
+    "results/m6/real-cluster-mac.json"
+  ],
+  "cpu": "Apple M2",
+  "final_states_converged": true,
+  "fsync": "always",
+  "git_dirty": false,
+  "git_sha": "c07055d4c839902bdda7a9ced198245b256cb311",
+  "kills": 20,
+  "label": "Mac development check",
+  "linearizability": "Ok",
+  "lost_acknowledged_writes": 0,
+  "ops_completed": 5496,
+  "ops_indeterminate": 161,
+  "os": "macos",
+  "recovery_ms": {
+    "definition": "SIGKILL of the leader process to the first successful committed client write on the new leader",
+    "max": 769.8312090000001,
+    "median": 215.65162500000002,
+    "min": 175.3245,
+    "p90": 511.7705,
+    "samples": [
+      249.973417,
+      203.361042,
+      241.978959,
+      213.86587500000002,
+      215.65162500000002,
+      261.71995799999996,
+      769.8312090000001,
+      176.92179199999998,
+      211.95229099999997,
+      197.958458,
+      191.01991700000002,
+      275.251792,
+      572.394083,
+      260.627958,
+      237.23316599999998,
+      260.000041,
+      511.7705,
+      175.3245,
+      200.212708,
+      189.556625
+    ]
+  },
+  "terms_with_two_leaders": 0
+}
