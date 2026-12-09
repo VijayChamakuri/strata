@@ -695,3 +695,113 @@ fn restarted_node_campaigns_when_its_latest_config_makes_it_a_voter() {
         "{outputs:?}"
     );
 }
+
+fn checkpoint(leader: &mut Raft<SimDisk>, now: u64, entries: usize) -> u64 {
+    for _ in 0..entries {
+        leader
+            .step(now, Input::Propose(vec![b"x".to_vec()]))
+            .unwrap();
+    }
+    let last = leader.last_index();
+    leader
+        .step(now, message(2, append_response(1, true, last)))
+        .unwrap();
+    leader
+        .step(
+            now,
+            Input::Snapshot {
+                index: last,
+                data: Vec::new(),
+            },
+        )
+        .unwrap();
+    last
+}
+
+fn pinned_leader(max_pinned_entries: u64) -> (Raft<SimDisk>, u64) {
+    let config = RaftConfig {
+        catch_up_entries: 0,
+        max_pinned_entries,
+        log: LogConfig {
+            segment_bytes: 64,
+            ..LogConfig::default()
+        },
+        ..RaftConfig::default()
+    };
+    let mut leader = Raft::open(1, voters(&[1, 2, 3]), SimDisk::default(), config).unwrap();
+    leader.step(0, Input::Tick).unwrap();
+    let now = leader.election_deadline;
+    leader.step(now, Input::Tick).unwrap();
+    leader
+        .step(now, message(2, vote_response(1, true)))
+        .unwrap();
+    assert_eq!(checkpoint(&mut leader, now, 3), 4);
+    leader
+        .step(now, message(3, append_response(1, false, 0)))
+        .unwrap();
+    assert_eq!(leader.pins, BTreeMap::from([(3, 4)]));
+    assert_eq!(checkpoint(&mut leader, now, 4), 8);
+    leader
+        .step(now, message(3, append_response(1, true, 4)))
+        .unwrap();
+    (leader, now)
+}
+
+fn sent_to_3(outputs: &[Output]) -> &Message {
+    outputs
+        .iter()
+        .find_map(|output| match output {
+            Output::Send {
+                to: 3,
+                message: RaftMessage { message: Some(m) },
+            } => Some(m),
+            _ => None,
+        })
+        .expect("a message to node 3")
+}
+
+#[test]
+fn pinned_follower_continues_from_the_log_until_it_catches_up() {
+    let (mut leader, now) = pinned_leader(1_000_000);
+    let outputs = leader.step(now + 100, Input::Tick).unwrap();
+    let Message::AppendEntries(append) = sent_to_3(&outputs) else {
+        panic!("expected entries after the pinned snapshot, got {outputs:?}");
+    };
+    assert_eq!(
+        (
+            append.prev_log_index,
+            append.prev_log_term,
+            append.entries.len()
+        ),
+        (4, 1, 4)
+    );
+    leader
+        .step(now + 100, message(3, append_response(1, true, 8)))
+        .unwrap();
+    assert!(leader.pins.is_empty());
+}
+
+#[test]
+fn pin_is_dropped_when_the_follower_is_unreachable() {
+    let (mut leader, now) = pinned_leader(1_000_000);
+    let later = now + 10 * leader.config.election_max_ms + 1;
+    assert_eq!(checkpoint(&mut leader, later, 4), 12);
+    assert!(leader.pins.is_empty());
+    let outputs = leader.step(later, Input::Tick).unwrap();
+    let Message::InstallSnapshot(install) = sent_to_3(&outputs) else {
+        panic!("expected a new snapshot, got {outputs:?}");
+    };
+    assert_eq!(install.last_index, 12);
+    assert_eq!(leader.pins, BTreeMap::from([(3, 12)]));
+}
+
+#[test]
+fn pin_is_dropped_past_the_cap() {
+    let (mut leader, now) = pinned_leader(3);
+    assert!(leader.pins.is_empty());
+    let outputs = leader.step(now + 100, Input::Tick).unwrap();
+    let Message::InstallSnapshot(install) = sent_to_3(&outputs) else {
+        panic!("expected a new snapshot, got {outputs:?}");
+    };
+    assert_eq!(install.last_index, 8);
+}
