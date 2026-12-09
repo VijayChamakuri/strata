@@ -1,0 +1,17 @@
+apiVersion: chaos-mesh.org/v1alpha1
+kind: IOChaos
+metadata:
+  name: strata-io-latency
+  namespace: default
+spec:
+  action: latency
+  mode: one
+  selector:
+    namespaces:
+      - default
+    labelSelectors:
+      strata.io/cluster: strata
+  volumePath: /data
+  delay: "100ms"
+  percent: 100
+  duration: "5m"
