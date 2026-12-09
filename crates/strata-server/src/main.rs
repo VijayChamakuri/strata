@@ -1,18 +1,23 @@
+#![forbid(unsafe_code)]
+
 use std::env;
 use std::error::Error;
 use std::process::ExitCode;
 
 use strata_log::{FsyncPolicy, Log, LogConfig};
-use strata_proto::v1::{GetRequest, Member, MembershipRequest, PutRequest};
+use strata_proto::v1::{
+    CommitOffset, CreateTopic, Fetch, FetchOffset, GetRequest, JoinGroup, LeaveGroup, Member,
+    MembershipRequest, Produce, PutRequest, Reply,
+};
 use strata_raft::RaftConfig;
-use strata_server::{ClusterConfig, ClusterNode, FsDisk, cluster_client};
+use strata_server::{ClusterConfig, ClusterNode, FsDisk, broker_client, cluster_client};
 use tokio::net::TcpListener;
 
 const DEFAULT_CLIENT_ADDR: &str = "127.0.0.1:7101";
 const DEFAULT_NODE_ID: u64 = 1;
 const DEFAULT_DATA_DIR: &str = "./data/node-1";
 
-const USAGE: &str = "usage: strata serve | strata health ADDR | strata append ADDR VALUE | strata read ADDR FROM_OFFSET MAX | strata kv put ADDR KEY VALUE | strata kv get ADDR KEY | strata members ADDR ID=PEER_ADDR,...";
+const USAGE: &str = "usage: strata serve | strata health ADDR | strata append ADDR VALUE | strata read ADDR FROM_OFFSET MAX | strata kv put ADDR KEY VALUE | strata kv get ADDR KEY | strata members ADDR ID=PEER_ADDR,... | strata topic create ADDR NAME PARTITIONS delete|compact | strata produce ADDR TOPIC KEY VALUE | strata consume ADDR GROUP TOPIC";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -25,6 +30,16 @@ async fn main() -> ExitCode {
         ["kv", "put", addr, key, value] => kv_put(addr, key, value).await,
         ["kv", "get", addr, key] => kv_get(addr, key).await,
         ["members", addr, members] => change_members(addr, members).await,
+        [
+            "topic",
+            "create",
+            addr,
+            name,
+            partitions,
+            cleanup @ ("delete" | "compact"),
+        ] => create_topic(addr, name, partitions, cleanup == "compact").await,
+        ["produce", addr, topic, key, value] => produce(addr, topic, key, value).await,
+        ["consume", addr, group, topic] => consume(addr, group, topic).await,
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -51,6 +66,13 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     };
     let data_dir = env_or("STRATA_DATA_DIR", DEFAULT_DATA_DIR);
     let fsync: FsyncPolicy = env_or("STRATA_FSYNC", "always").parse()?;
+    let group_commit = match env_or("STRATA_GROUP_COMMIT", "on").as_str() {
+        "on" => true,
+        "off" => false,
+        other => {
+            return Err(format!("STRATA_GROUP_COMMIT must be on or off, got {other:?}").into());
+        }
+    };
     let config = LogConfig {
         fsync,
         ..LogConfig::default()
@@ -83,6 +105,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
                 log: config,
                 ..RaftConfig::default()
             },
+            group_commit,
         };
         ClusterNode::start(config, client, peer)?.wait().await?;
         return Ok(());
@@ -181,5 +204,101 @@ async fn change_members(addr: &str, members: &str) -> Result<(), Box<dyn Error>>
         .into());
     }
     println!("ok");
+    Ok(())
+}
+
+fn checked(reply: Reply) -> Result<Reply, Box<dyn Error>> {
+    if !reply.ok {
+        return Err(format!("not the leader; leader is node {}", reply.leader_hint).into());
+    }
+    if !reply.error.is_empty() {
+        return Err(reply.error.into());
+    }
+    Ok(reply)
+}
+
+async fn create_topic(
+    addr: &str,
+    name: &str,
+    partitions: &str,
+    compact: bool,
+) -> Result<(), Box<dyn Error>> {
+    let request = CreateTopic {
+        name: name.to_string(),
+        partitions: partitions.parse()?,
+        compact,
+    };
+    checked(
+        broker_client(addr)?
+            .create_topic(request)
+            .await?
+            .into_inner(),
+    )?;
+    println!("ok");
+    Ok(())
+}
+
+async fn produce(addr: &str, topic: &str, key: &str, value: &str) -> Result<(), Box<dyn Error>> {
+    let request = Produce {
+        topic: topic.to_string(),
+        partition: None,
+        key: key.into(),
+        values: vec![value.into()],
+    };
+    let reply = checked(broker_client(addr)?.produce(request).await?.into_inner())?;
+    println!("{} {}", reply.partition, reply.offset);
+    Ok(())
+}
+
+async fn consume(addr: &str, group: &str, topic: &str) -> Result<(), Box<dyn Error>> {
+    let mut client = broker_client(addr)?;
+    let member = format!("strata-{}", std::process::id());
+    let join = JoinGroup {
+        group: group.to_string(),
+        member: member.clone(),
+        topics: vec![topic.to_string()],
+        session_timeout_ms: 10_000,
+    };
+    let joined = checked(client.join_group(join).await?.into_inner())?;
+    for partition in joined.assignment.iter().map(|a| a.partition) {
+        let committed = FetchOffset {
+            group: group.to_string(),
+            topic: topic.to_string(),
+            partition,
+        };
+        let mut offset = checked(client.fetch_offset(committed).await?.into_inner())?.offset;
+        loop {
+            let fetch = Fetch {
+                topic: topic.to_string(),
+                partition,
+                offset,
+                max: 100,
+            };
+            let records = checked(client.fetch(fetch).await?.into_inner())?.records;
+            let Some(last) = records.last() else {
+                break;
+            };
+            offset = last.offset + 1;
+            for record in &records {
+                let key = String::from_utf8_lossy(&record.key);
+                let value = String::from_utf8_lossy(&record.value);
+                println!("{partition} {} {key} {value}", record.offset);
+            }
+        }
+        let commit = CommitOffset {
+            group: group.to_string(),
+            generation: joined.generation,
+            member: member.clone(),
+            topic: topic.to_string(),
+            partition,
+            offset,
+        };
+        checked(client.commit_offset(commit).await?.into_inner())?;
+    }
+    let leave = LeaveGroup {
+        group: group.to_string(),
+        member,
+    };
+    checked(client.leave_group(leave).await?.into_inner())?;
     Ok(())
 }

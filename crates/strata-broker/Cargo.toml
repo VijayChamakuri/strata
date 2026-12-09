@@ -1,0 +1,20 @@
+[package]
+name = "strata-broker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+injected-commit-stale-generation = []
+
+[dependencies]
+crc32c.workspace = true
+prost.workspace = true
+strata-core.workspace = true
+strata-kv.workspace = true
+strata-log.workspace = true
+strata-proto.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+strata-sim.workspace = true

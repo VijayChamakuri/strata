@@ -17,23 +17,30 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p strata-sim --features strata-raft/injected-commit-without-majority --test injected
 cargo test -p strata-sim --features strata-raft/injected-read-without-quorum --test injected_read
+cargo test -p strata-sim --features strata-broker/injected-commit-stale-generation --test injected_generation
+cargo +nightly-2026-11-20 fuzz run log_frames -- -max_total_time=60
+cargo +nightly-2026-11-20 fuzz run raft_step -- -max_total_time=60
 cargo run -p strata-server -- serve
 cargo run -p strata-server -- health 127.0.0.1:7101
 cargo run -p strata-server -- append 127.0.0.1:7101 hello
 cargo run -p strata-server -- read 127.0.0.1:7101 0 10
 ```
 
-Cluster mode: `strata serve` with `STRATA_PEERS` (`1=127.0.0.1:7111,2=127.0.0.1:7112,3=127.0.0.1:7113`) and optionally `STRATA_PEER_ADDR`; clients use `strata kv put|get` and `strata members`. Tests bind `127.0.0.1:0`; manual clusters use the ADR 0001 ports.
+Cluster mode: `strata serve` with `STRATA_PEERS` (`1=127.0.0.1:7111,2=127.0.0.1:7112,3=127.0.0.1:7113`) and optionally `STRATA_PEER_ADDR`; clients use `strata kv put|get`, `strata members`, `strata topic create`, `strata produce` and `strata consume`; `STRATA_GROUP_COMMIT` (on or off) sets group commit. Tests bind `127.0.0.1:0`; manual clusters use the ADR 0001 ports.
 
-The toolchain is pinned in `rust-toolchain.toml`. `protoc` is vendored; no system install is needed.
+The toolchain is pinned in `rust-toolchain.toml`. `protoc` is vendored; no system install is needed. Fuzzing alone uses the pinned `nightly-2026-11-20` with cargo-fuzz 0.13.2 (`rustup toolchain install nightly-2026-11-20 --profile minimal`, `cargo install cargo-fuzz --version 0.13.2 --locked`); `fuzz/` is outside the workspace.
 
-## Determinism rules (strata-core, strata-sim, strata-log, strata-raft, strata-kv, strata-check)
+`.github/workflows/nightly.yml` runs 20,000 seeds per profile every night from a date-derived start seed and uploads failing seeds with replay commands. It never pushes: commit each failing seed as a regression test with its `seeds/mX/SEED.md`.
+
+## Determinism rules (strata-core, strata-sim, strata-log, strata-raft, strata-kv, strata-broker, strata-check)
 
 - No I/O, no tokio, no threads, no wall clock in these crates; all disk access goes through the `Disk` trait.
 - All randomness comes from `SplitMix64` seeded from one u64. No OS entropy.
 - Use `BTreeMap`/`BTreeSet` wherever iteration order matters; never iterate a `HashMap` to decide behaviour.
 - Time only moves when the harness advances `SimClock`.
 - The same seed must give an identical trace; keep a test that proves it.
+- Property tests use a fixed `RngSeed` and no failure-persistence files.
+- Every crate keeps `#![forbid(unsafe_code)]`.
 
 ## Rules
 
@@ -53,4 +60,4 @@ The toolchain is pinned in `rust-toolchain.toml`. `protoc` is vendored; no syste
 
 ## Current state
 
-M4 merged: snapshots, joint consensus, read-index, real transport; runs in results/m4/.
+M5 merged: topics, consumer groups, group commit, compaction, proptest, fuzzing, nightly seeds; runs in results/m5/.

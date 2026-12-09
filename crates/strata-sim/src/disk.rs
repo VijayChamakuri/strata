@@ -1,5 +1,7 @@
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io;
+use std::rc::Rc;
 
 use strata_core::{Disk, SplitMix64};
 
@@ -17,11 +19,18 @@ pub struct DiskFaults {
 }
 
 #[derive(Debug)]
-pub struct SimDisk {
+struct State {
     files: BTreeMap<String, SimFile>,
     rng: SplitMix64,
     faults: DiskFaults,
     fail_after: Option<u64>,
+    syncs: u64,
+}
+
+#[derive(Debug)]
+pub struct SimDisk {
+    state: Rc<RefCell<State>>,
+    prefix: String,
 }
 
 impl Default for SimDisk {
@@ -32,29 +41,39 @@ impl Default for SimDisk {
 
 impl SimDisk {
     pub fn with_faults(seed: u64, faults: DiskFaults) -> Self {
-        Self {
+        let state = State {
             files: BTreeMap::new(),
             rng: SplitMix64::new(seed),
             faults,
             fail_after: None,
+            syncs: 0,
+        };
+        Self {
+            state: Rc::new(RefCell::new(state)),
+            prefix: String::new(),
         }
     }
 
     pub fn set_faults(&mut self, faults: DiskFaults) {
-        self.faults = faults;
+        self.state.borrow_mut().faults = faults;
     }
 
     pub fn fail_after(&mut self, ops: u64) {
-        self.fail_after = Some(ops);
+        self.state.borrow_mut().fail_after = Some(ops);
+    }
+
+    pub fn syncs(&self) -> u64 {
+        self.state.borrow().syncs
     }
 
     pub fn crash(&mut self) {
-        self.files.retain(|_, file| file.created_synced);
-        for file in self.files.values_mut() {
+        let state = &mut *self.state.borrow_mut();
+        state.files.retain(|_, file| file.created_synced);
+        for file in state.files.values_mut() {
             let unsynced = (file.data.len() - file.synced_len) as u64;
-            let (kept, zeros) = if self.faults.torn_writes {
-                let kept = self.rng.below(unsynced + 1);
-                let zeros = self.rng.below(2) * self.rng.below(unsynced - kept + 1);
+            let (kept, zeros) = if state.faults.torn_writes {
+                let kept = state.rng.below(unsynced + 1);
+                let zeros = state.rng.below(2) * state.rng.below(unsynced - kept + 1);
                 (kept, zeros)
             } else {
                 (0, 0)
@@ -63,9 +82,15 @@ impl SimDisk {
             file.data.resize(file.data.len() + zeros as usize, 0);
             file.synced_len = file.data.len();
         }
-        self.fail_after = None;
+        state.fail_after = None;
     }
 
+    fn path(&self, name: &str) -> String {
+        format!("{}{name}", self.prefix)
+    }
+}
+
+impl State {
     fn power_cut(&mut self) -> bool {
         match self.fail_after.as_mut() {
             Some(0) => true,
@@ -77,12 +102,12 @@ impl SimDisk {
         }
     }
 
-    fn file(&self, name: &str) -> io::Result<&SimFile> {
-        self.files.get(name).ok_or_else(|| not_found(name))
+    fn file(&self, path: &str) -> io::Result<&SimFile> {
+        self.files.get(path).ok_or_else(|| not_found(path))
     }
 
-    fn file_mut(&mut self, name: &str) -> io::Result<&mut SimFile> {
-        self.files.get_mut(name).ok_or_else(|| not_found(name))
+    fn file_mut(&mut self, path: &str) -> io::Result<&mut SimFile> {
+        self.files.get_mut(path).ok_or_else(|| not_found(path))
     }
 }
 
@@ -96,14 +121,16 @@ fn not_found(name: &str) -> io::Error {
 
 impl Disk for SimDisk {
     fn append(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
-        let cut = self.power_cut();
+        let state = &mut *self.state.borrow_mut();
+        let cut = state.power_cut();
         let written = if cut {
-            self.rng.below(bytes.len() as u64 + 1) as usize
+            state.rng.below(bytes.len() as u64 + 1) as usize
         } else {
             bytes.len()
         };
-        self.files
-            .entry(name.to_string())
+        state
+            .files
+            .entry(self.path(name))
             .or_default()
             .data
             .extend_from_slice(&bytes[..written]);
@@ -111,7 +138,8 @@ impl Disk for SimDisk {
     }
 
     fn read_at(&self, name: &str, offset: u64, len: usize) -> io::Result<Vec<u8>> {
-        let data = &self.file(name)?.data;
+        let state = self.state.borrow();
+        let data = &state.file(&self.path(name))?.data;
         usize::try_from(offset)
             .ok()
             .and_then(|start| data.get(start..start.checked_add(len)?))
@@ -120,16 +148,18 @@ impl Disk for SimDisk {
     }
 
     fn len(&self, name: &str) -> io::Result<u64> {
-        Ok(self.file(name)?.data.len() as u64)
+        Ok(self.state.borrow().file(&self.path(name))?.data.len() as u64)
     }
 
     fn sync(&mut self, name: &str) -> io::Result<()> {
-        if self.power_cut() {
+        let state = &mut *self.state.borrow_mut();
+        if state.power_cut() {
             return Err(power_loss());
         }
-        let lie = self.faults.fsync_lie_per_mille > 0
-            && self.rng.below(1000) < self.faults.fsync_lie_per_mille;
-        let file = self.file_mut(name)?;
+        state.syncs += 1;
+        let lie = state.faults.fsync_lie_per_mille > 0
+            && state.rng.below(1000) < state.faults.fsync_lie_per_mille;
+        let file = state.file_mut(&self.path(name))?;
         if lie {
             return Ok(());
         }
@@ -139,28 +169,58 @@ impl Disk for SimDisk {
     }
 
     fn truncate(&mut self, name: &str, len: u64) -> io::Result<()> {
-        if self.power_cut() {
+        let state = &mut *self.state.borrow_mut();
+        if state.power_cut() {
             return Err(power_loss());
         }
         let len = usize::try_from(len).map_err(io::Error::other)?;
-        let file = self.file_mut(name)?;
+        let file = state.file_mut(&self.path(name))?;
         file.data.resize(len, 0);
         file.synced_len = file.synced_len.min(len);
         Ok(())
     }
 
     fn remove(&mut self, name: &str) -> io::Result<()> {
-        if self.power_cut() {
+        let state = &mut *self.state.borrow_mut();
+        if state.power_cut() {
             return Err(power_loss());
         }
-        self.files
-            .remove(name)
+        let path = self.path(name);
+        state
+            .files
+            .remove(&path)
             .map(|_| ())
-            .ok_or_else(|| not_found(name))
+            .ok_or_else(|| not_found(&path))
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
+        let state = &mut *self.state.borrow_mut();
+        if state.power_cut() {
+            return Err(power_loss());
+        }
+        let path = self.path(from);
+        let file = state.files.remove(&path).ok_or_else(|| not_found(&path))?;
+        state.files.insert(self.path(to), file);
+        Ok(())
     }
 
     fn list(&self) -> io::Result<Vec<String>> {
-        Ok(self.files.keys().cloned().collect())
+        Ok(self
+            .state
+            .borrow()
+            .files
+            .keys()
+            .filter_map(|path| path.strip_prefix(&self.prefix))
+            .filter(|name| !name.contains('/'))
+            .map(str::to_string)
+            .collect())
+    }
+
+    fn scoped(&self, name: &str) -> io::Result<Self> {
+        Ok(Self {
+            state: Rc::clone(&self.state),
+            prefix: self.path(&format!("{name}/")),
+        })
     }
 }
 
@@ -292,5 +352,38 @@ mod tests {
         disk.sync("f").unwrap();
         disk.crash();
         assert!(disk.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn scoped_disks_share_files_crashes_and_power_cuts() {
+        let mut root = SimDisk::default();
+        let mut part = root.scoped("t-0").unwrap();
+        part.append("00.log", b"record").unwrap();
+        part.sync("00.log").unwrap();
+        root.append("raft", b"entry").unwrap();
+        root.sync("raft").unwrap();
+        assert_eq!(root.list().unwrap(), vec!["raft"]);
+        assert_eq!(part.list().unwrap(), vec!["00.log"]);
+        root.fail_after(0);
+        assert!(part.append("00.log", b"lost").is_err());
+        root.crash();
+        assert_eq!(contents(&part, "00.log"), b"record");
+        assert_eq!(part.syncs(), 2);
+    }
+
+    #[test]
+    fn rename_replaces_the_target_and_survives_a_crash() {
+        let mut disk = SimDisk::default();
+        disk.append("seg", b"old").unwrap();
+        disk.sync("seg").unwrap();
+        disk.append("seg.compact", b"new").unwrap();
+        disk.sync("seg.compact").unwrap();
+        disk.rename("seg.compact", "seg").unwrap();
+        disk.crash();
+        assert_eq!(disk.list().unwrap(), vec!["seg"]);
+        assert_eq!(contents(&disk, "seg"), b"new");
+        disk.fail_after(0);
+        assert!(disk.rename("seg", "other").is_err());
+        assert_eq!(disk.list().unwrap(), vec!["seg"]);
     }
 }

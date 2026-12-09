@@ -1,0 +1,128 @@
+syntax = "proto3";
+
+package strata.v1;
+
+service Broker {
+  rpc CreateTopic(.strata.v1.CreateTopic) returns (Reply);
+  rpc Produce(.strata.v1.Produce) returns (Reply);
+  rpc Fetch(.strata.v1.Fetch) returns (Reply);
+  rpc JoinGroup(.strata.v1.JoinGroup) returns (Reply);
+  rpc Heartbeat(.strata.v1.Heartbeat) returns (Reply);
+  rpc LeaveGroup(.strata.v1.LeaveGroup) returns (Reply);
+  rpc CommitOffset(.strata.v1.CommitOffset) returns (Reply);
+  rpc FetchOffset(.strata.v1.FetchOffset) returns (Reply);
+}
+
+message CreateTopic {
+  string name = 1;
+  uint32 partitions = 2;
+  bool compact = 3;
+}
+
+message Produce {
+  string topic = 1;
+  optional uint32 partition = 2;
+  bytes key = 3;
+  repeated bytes values = 4;
+}
+
+message Fetch {
+  string topic = 1;
+  uint32 partition = 2;
+  uint64 offset = 3;
+  uint32 max = 4;
+}
+
+message JoinGroup {
+  string group = 1;
+  string member = 2;
+  repeated string topics = 3;
+  uint64 session_timeout_ms = 4;
+}
+
+message Heartbeat {
+  string group = 1;
+  string member = 2;
+}
+
+message LeaveGroup {
+  string group = 1;
+  string member = 2;
+}
+
+message CommitOffset {
+  string group = 1;
+  uint64 generation = 2;
+  string member = 3;
+  string topic = 4;
+  uint32 partition = 5;
+  uint64 offset = 6;
+}
+
+message FetchOffset {
+  string group = 1;
+  string topic = 2;
+  uint32 partition = 3;
+}
+
+message TopicRecord {
+  uint64 offset = 1;
+  uint64 raft_index = 2;
+  uint64 time_ms = 3;
+  bytes key = 4;
+  bytes value = 5;
+}
+
+message TopicPartition {
+  string topic = 1;
+  uint32 partition = 2;
+}
+
+message Reply {
+  bool ok = 1;
+  uint64 leader_hint = 2;
+  string error = 3;
+  uint32 partition = 4;
+  uint64 offset = 5;
+  bool found = 6;
+  uint64 generation = 7;
+  repeated TopicPartition assignment = 8;
+  repeated TopicRecord records = 9;
+}
+
+message PartitionState {
+  uint64 next_offset = 1;
+  repeated TopicRecord records = 2;
+}
+
+message TopicState {
+  string name = 1;
+  bool compact = 2;
+  repeated PartitionState partitions = 3;
+}
+
+message MemberState {
+  string id = 1;
+  repeated string topics = 2;
+  uint64 session_timeout_ms = 3;
+  uint64 last_seen_ms = 4;
+}
+
+message CommittedOffset {
+  string topic = 1;
+  uint32 partition = 2;
+  uint64 offset = 3;
+}
+
+message GroupState {
+  string name = 1;
+  uint64 generation = 2;
+  repeated MemberState members = 3;
+  repeated CommittedOffset offsets = 4;
+}
+
+message MachineSnapshot {
+  bytes kv = 1;
+  repeated TopicState topics = 2;
+  repeated GroupState groups = 3;
+}

@@ -19,3 +19,15 @@ jobs:
       - run: cargo test --workspace
       - run: cargo test -p strata-sim --features strata-raft/injected-commit-without-majority --test injected
       - run: cargo test -p strata-sim --features strata-raft/injected-read-without-quorum --test injected_read
+      - run: cargo test -p strata-sim --features strata-broker/injected-commit-stale-generation --test injected_generation
+
+  fuzz:
+    runs-on: ubuntu-latest
+    env:
+      NIGHTLY: nightly-2026-11-20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - run: rustup toolchain install "$NIGHTLY" --profile minimal
+      - run: cargo install cargo-fuzz --version 0.13.2 --locked
+      - run: cargo "+$NIGHTLY" fuzz run log_frames -- -max_total_time=60
+      - run: cargo "+$NIGHTLY" fuzz run raft_step -- -max_total_time=60

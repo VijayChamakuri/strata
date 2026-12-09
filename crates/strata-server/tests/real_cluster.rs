@@ -2,16 +2,27 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use strata_check::Outcome;
+use prost::Message;
+use strata_check::{Kind, Operation, Outcome};
 use strata_core::NodeId;
-use strata_proto::v1::{Member, MembershipRequest};
+use strata_log::{Log, LogConfig};
+use strata_proto::v1::command::Op;
+use strata_proto::v1::{
+    CommitOffset, CreateTopic, Fetch, FetchOffset, Heartbeat, JoinGroup, Member, MembershipRequest,
+    Produce, Reply, TopicRecord,
+};
 use strata_raft::RaftConfig;
-use strata_server::{ClusterConfig, ClusterNode, cluster_client};
+use strata_server::{ClusterConfig, ClusterNode, FsDisk, broker_client, cluster_client};
 use support::{Workload, lost_acknowledged_writes, status};
 use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+
+const PARTITIONS: u32 = 3;
 
 struct Slot {
     id: NodeId,
@@ -29,6 +40,7 @@ async fn start(slot: &Slot, peers: &[Member]) -> ClusterNode {
             snapshot_every: 50,
             ..RaftConfig::default()
         },
+        group_commit: true,
     };
     let client = TcpListener::bind(slot.client).await.unwrap();
     let peer = TcpListener::bind(slot.peer).await.unwrap();
@@ -48,6 +60,281 @@ fn members(slots: &[Slot], ids: &[NodeId]) -> Vec<Member> {
         .map(|&id| Member {
             id,
             addr: slots[id as usize - 1].peer.to_string(),
+        })
+        .collect()
+}
+
+#[derive(Clone)]
+struct Topic {
+    addrs: Arc<BTreeMap<NodeId, String>>,
+    running: Arc<AtomicBool>,
+    start: Instant,
+    acked: Arc<Mutex<Vec<(u32, TopicRecord)>>>,
+    fetched: Arc<Mutex<Vec<(u32, TopicRecord)>>>,
+    offsets: Arc<Mutex<Vec<Operation>>>,
+    commits: Arc<Mutex<Vec<(u32, u64, u64)>>>,
+}
+
+impl Topic {
+    fn new(addrs: BTreeMap<NodeId, String>) -> Self {
+        Self {
+            addrs: Arc::new(addrs),
+            running: Arc::new(AtomicBool::new(true)),
+            start: Instant::now(),
+            acked: Arc::default(),
+            fetched: Arc::default(),
+            offsets: Arc::default(),
+            commits: Arc::default(),
+        }
+    }
+
+    fn micros(&self) -> u64 {
+        self.start.elapsed().as_micros() as u64
+    }
+
+    fn next(&self, id: NodeId) -> NodeId {
+        let ids: Vec<NodeId> = self.addrs.keys().copied().collect();
+        ids[(ids.iter().position(|&i| i == id).unwrap_or(0) + 1) % ids.len()]
+    }
+
+    async fn ask(&self, node: NodeId, op: Op) -> Option<Reply> {
+        let mut client = broker_client(&self.addrs[&node]).ok()?;
+        let reply = match op {
+            Op::CreateTopic(request) => client.create_topic(request).await,
+            Op::Produce(request) => client.produce(request).await,
+            Op::JoinGroup(request) => client.join_group(request).await,
+            Op::Heartbeat(request) => client.heartbeat(request).await,
+            Op::CommitOffset(request) => client.commit_offset(request).await,
+            other => panic!("not used by this test: {other:?}"),
+        };
+        reply.ok().map(|r| r.into_inner())
+    }
+
+    async fn fetch(&self, node: NodeId, fetch: Fetch) -> Option<Reply> {
+        let mut client = broker_client(&self.addrs[&node]).ok()?;
+        let reply = client.fetch(fetch).await.ok()?.into_inner();
+        reply.ok.then_some(reply)
+    }
+
+    async fn fetch_offset(&self, node: NodeId, query: FetchOffset) -> Option<Reply> {
+        let mut client = broker_client(&self.addrs[&node]).ok()?;
+        let reply = client.fetch_offset(query).await.ok()?.into_inner();
+        reply.ok.then_some(reply)
+    }
+
+    async fn request(&self, leader: &mut NodeId, op: Op) -> Option<Reply> {
+        for _ in 0..4 {
+            match self.ask(*leader, op.clone()).await {
+                Some(reply) if reply.ok => return Some(reply),
+                Some(reply) if reply.leader_hint != 0 => *leader = reply.leader_hint,
+                _ => *leader = self.next(*leader),
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        None
+    }
+
+    fn spawn(&self) -> Vec<JoinHandle<()>> {
+        let (producer, consumer) = (self.clone(), self.clone());
+        vec![
+            tokio::spawn(async move { producer.produce().await }),
+            tokio::spawn(async move { consumer.consume().await }),
+        ]
+    }
+
+    async fn stop(&self, handles: Vec<JoinHandle<()>>) {
+        self.running.store(false, Ordering::SeqCst);
+        for handle in handles {
+            handle.await.expect("topic task panicked");
+        }
+    }
+
+    async fn produce(self) {
+        let mut leader = *self.addrs.keys().next().expect("cluster has nodes");
+        let mut i = 0;
+        while self.running.load(Ordering::SeqCst) {
+            i += 1;
+            let request = Produce {
+                topic: "t".to_string(),
+                partition: None,
+                key: format!("k{}", i % 5).into_bytes(),
+                values: vec![format!("v{i}").into_bytes()],
+            };
+            let produced = self
+                .request(&mut leader, Op::Produce(request.clone()))
+                .await;
+            if let Some(reply) = produced.filter(|r| r.error.is_empty()) {
+                let acked = TopicRecord {
+                    offset: reply.offset,
+                    key: request.key,
+                    value: request.values[0].clone(),
+                    ..TopicRecord::default()
+                };
+                self.acked.lock().unwrap().push((reply.partition, acked));
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    async fn consume(self) {
+        let mut leader = *self.addrs.keys().next().expect("cluster has nodes");
+        let mut joined: Option<(u64, Vec<u32>)> = None;
+        let mut positions = BTreeMap::new();
+        while self.running.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let op = match &joined {
+                None => Op::JoinGroup(JoinGroup {
+                    group: "g".to_string(),
+                    member: "m".to_string(),
+                    topics: vec!["t".to_string()],
+                    session_timeout_ms: 5000,
+                }),
+                Some(_) => Op::Heartbeat(Heartbeat {
+                    group: "g".to_string(),
+                    member: "m".to_string(),
+                }),
+            };
+            match self.request(&mut leader, op).await {
+                Some(reply) if reply.error.is_empty() => {
+                    let partitions = reply.assignment.iter().map(|a| a.partition).collect();
+                    if joined.as_ref().is_none_or(|(g, _)| *g != reply.generation) {
+                        positions.clear();
+                    }
+                    joined = Some((reply.generation, partitions));
+                }
+                Some(_) => joined = None,
+                None => continue,
+            }
+            let (generation, partitions) = joined.clone().expect("joined above");
+            for partition in partitions {
+                self.consume_partition(&mut leader, generation, partition, &mut positions)
+                    .await;
+            }
+        }
+    }
+
+    async fn consume_partition(
+        &self,
+        leader: &mut NodeId,
+        generation: u64,
+        partition: u32,
+        positions: &mut BTreeMap<u32, u64>,
+    ) {
+        let key = format!("g/t/{partition}").into_bytes();
+        let call = self.micros();
+        let Some(&position) = positions.get(&partition) else {
+            let query = FetchOffset {
+                group: "g".to_string(),
+                topic: "t".to_string(),
+                partition,
+            };
+            if let Some(reply) = self.fetch_offset(*leader, query).await {
+                let offset = reply.found.then_some(reply.offset);
+                positions.insert(partition, offset.unwrap_or(0));
+                self.offsets.lock().unwrap().push(Operation {
+                    client: 1,
+                    call,
+                    ret: Some(self.micros()),
+                    key,
+                    kind: Kind::Get(offset.map(|o| o.to_string().into_bytes())),
+                });
+            }
+            return;
+        };
+        let fetch = Fetch {
+            topic: "t".to_string(),
+            partition,
+            offset: position,
+            max: 20,
+        };
+        if let Some(reply) = self.fetch(*leader, fetch).await
+            && let Some(last) = reply.records.last()
+        {
+            positions.insert(partition, last.offset + 1);
+            let mut fetched = self.fetched.lock().unwrap();
+            fetched.extend(reply.records.iter().map(|r| (partition, r.clone())));
+            return;
+        }
+        let commit = CommitOffset {
+            group: "g".to_string(),
+            generation,
+            member: "m".to_string(),
+            topic: "t".to_string(),
+            partition,
+            offset: position,
+        };
+        let reply = self.request(leader, Op::CommitOffset(commit)).await;
+        let accepted = reply.is_some_and(|r| r.error.is_empty());
+        if accepted {
+            self.commits
+                .lock()
+                .unwrap()
+                .push((partition, generation, position));
+        }
+        self.offsets.lock().unwrap().push(Operation {
+            client: 1,
+            call,
+            ret: accepted.then(|| self.micros()),
+            key,
+            kind: Kind::Put(position.to_string().into_bytes()),
+        });
+    }
+
+    async fn records(&self, leader: NodeId) -> BTreeMap<u32, Vec<TopicRecord>> {
+        let mut records = BTreeMap::new();
+        for partition in 0..PARTITIONS {
+            let fetch = Fetch {
+                topic: "t".to_string(),
+                partition,
+                offset: 0,
+                max: u32::MAX,
+            };
+            let reply = self.fetch(leader, fetch).await.expect("final fetch");
+            records.insert(partition, reply.records);
+        }
+        records
+    }
+
+    fn check(&self, records: &BTreeMap<u32, Vec<TopicRecord>>) {
+        for (partition, acked) in self.acked.lock().unwrap().iter() {
+            let record = &records[partition][acked.offset as usize];
+            assert_eq!((&record.key, &record.value), (&acked.key, &acked.value));
+        }
+        for (partition, record) in self.fetched.lock().unwrap().iter() {
+            assert_eq!(&records[partition][record.offset as usize], record);
+        }
+        let commits = self.commits.lock().unwrap();
+        for (i, (partition, generation, offset)) in commits.iter().enumerate() {
+            let earlier = commits[..i]
+                .iter()
+                .filter(|c| (c.0, c.1) == (*partition, *generation));
+            assert!(
+                earlier.clone().all(|c| c.2 <= *offset),
+                "offset moved backward"
+            );
+        }
+        let offsets = self.offsets.lock().unwrap();
+        assert_eq!(strata_check::check(&offsets, 10_000_000), Outcome::Ok);
+        assert!(!commits.is_empty() && self.acked.lock().unwrap().len() > 50);
+    }
+}
+
+fn partitions_on_disk(dir: &Path) -> BTreeMap<u32, Vec<TopicRecord>> {
+    let config = LogConfig::default();
+    (0..PARTITIONS)
+        .map(|partition| {
+            let disk = FsDisk::open(dir.join(format!("topics/t-{partition}"))).unwrap();
+            let log = Log::open(disk, config).unwrap();
+            let records = log
+                .read(0, usize::MAX)
+                .unwrap()
+                .into_iter()
+                .map(|(offset, payload)| TopicRecord {
+                    offset,
+                    ..TopicRecord::decode(payload.as_slice()).unwrap()
+                })
+                .collect();
+            (partition, records)
         })
         .collect()
 }
@@ -79,9 +366,21 @@ async fn real_sockets_pass_the_same_checks() {
     for slot in &slots {
         nodes.insert(slot.id, start(slot, &peers).await);
     }
-    let workload = Workload::new(slots.iter().map(|s| (s.id, s.client.to_string())).collect());
+    let addrs: BTreeMap<NodeId, String> =
+        slots.iter().map(|s| (s.id, s.client.to_string())).collect();
+    let workload = Workload::new(addrs.clone());
     eventually("a leader", async || workload.leader().await.is_some()).await;
+    let topic = Topic::new(addrs);
+    let create = Op::CreateTopic(CreateTopic {
+        name: "t".to_string(),
+        partitions: PARTITIONS,
+        compact: false,
+    });
+    let mut leader = workload.leader().await.unwrap().node_id;
+    let created = topic.request(&mut leader, create).await.unwrap();
+    assert_eq!(created.error, "");
     let clients = workload.spawn(3);
+    let topic_tasks = topic.spawn();
 
     tokio::time::sleep(Duration::from_secs(1)).await;
     nodes.remove(&3).unwrap().stop().await.unwrap();
@@ -111,6 +410,7 @@ async fn real_sockets_pass_the_same_checks() {
     .await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
     workload.stop(clients).await;
+    topic.stop(topic_tasks).await;
 
     eventually("voters 1, 2 and 4 to converge", async || {
         workload.converged(&[1, 2, 4]).await
@@ -148,8 +448,29 @@ async fn real_sockets_pass_the_same_checks() {
         .map(|m| m.id)
         .collect();
     assert_eq!(voters, [1, 2, 4]);
+    let records = topic.records(leader.node_id).await;
+    topic.check(&records);
     for node in nodes.into_values() {
         node.stop().await.unwrap();
+    }
+    for slot in &slots {
+        for (partition, on_disk) in partitions_on_disk(&slot.dir) {
+            let leader = &records[&partition];
+            assert!(
+                on_disk.len() <= leader.len(),
+                "node {} has extra records",
+                slot.id
+            );
+            assert_eq!(
+                on_disk,
+                leader[..on_disk.len()],
+                "node {} {partition}",
+                slot.id
+            );
+            if slot.id != 3 {
+                assert_eq!(on_disk.len(), leader.len(), "voter {} lags", slot.id);
+            }
+        }
     }
 }
 

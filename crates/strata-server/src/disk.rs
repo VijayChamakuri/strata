@@ -88,8 +88,27 @@ impl Disk for FsDisk {
         File::open(&self.dir)?.sync_all()
     }
 
+    fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
+        self.file(from)?;
+        fs::rename(self.dir.join(from), self.dir.join(to))?;
+        let file = self.files.remove(from).expect("checked above");
+        self.files.insert(to.to_string(), file);
+        self.created.remove(from);
+        File::open(&self.dir)?.sync_all()
+    }
+
     fn list(&self) -> io::Result<Vec<String>> {
         Ok(self.files.keys().cloned().collect())
+    }
+
+    fn scoped(&self, name: &str) -> io::Result<Self> {
+        let dir = self.dir.join(name);
+        match fs::create_dir(&dir) {
+            Ok(()) => File::open(&self.dir)?.sync_all()?,
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err),
+        }
+        Self::open(dir)
     }
 }
 
@@ -134,5 +153,23 @@ mod tests {
         let disk = FsDisk::open(dir.path()).unwrap();
         assert_eq!(disk.list().unwrap(), vec!["00.log"]);
         assert_eq!(disk.read_at("00.log", 0, 4).unwrap(), b"data");
+    }
+
+    #[test]
+    fn scoped_dirs_and_renames_survive_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = FsDisk::open(dir.path()).unwrap();
+        let mut part = disk.scoped("t-0").unwrap();
+        part.append("00.log", b"old").unwrap();
+        part.sync("00.log").unwrap();
+        part.append("00.log.compact", b"new").unwrap();
+        part.sync("00.log.compact").unwrap();
+        part.rename("00.log.compact", "00.log").unwrap();
+        assert_eq!(part.list().unwrap(), vec!["00.log"]);
+        drop(part);
+        let disk = FsDisk::open(dir.path()).unwrap();
+        assert!(disk.list().unwrap().is_empty());
+        let part = disk.scoped("t-0").unwrap();
+        assert_eq!(part.read_at("00.log", 0, 3).unwrap(), b"new");
     }
 }

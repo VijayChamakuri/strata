@@ -14,7 +14,7 @@ Status: accepted. Extends ADR 0004 (new inputs and outputs) and ADR 0005 (reads 
 
 - `Input::ChangeMembership(voters)` on the leader appends C_old,new. Once that commits, the leader appends C_new. A second request while a change is pending returns `Output::ChangeRefused`; a follower answers `NotLeader`.
 - Config entries take effect when appended and are reverted if truncated. While joint, elections and commit need a majority of both C_old and C_new. A leader that is not in C_new keeps replicating without counting itself and steps down once C_new commits.
-- A node only starts elections while it is a voter in its latest committed config. A joining node starts with no config and receives entries or a snapshot from the leader.
+- A node only starts elections while it is a voter in the latest config in its log, committed or not (thesis section 4.1). M4 used the latest committed config instead; since a restart resets the commit index to the snapshot index, a node restarted from an older snapshot could miss that it was a voter, and a cluster whose only up-to-date voters had restarted that way never elected a leader (seed 8622, `seeds/m5/8622.md`, fixed in M5). A joining node starts with no config and receives entries or a snapshot from the leader.
 - Config members carry their peer address, so the transport learns new nodes from the log.
 - Deviations from the thesis:
   - **Leader stickiness (thesis section 4.2.3):** a node ignores a higher-term RequestVote while it has heard from a leader within the minimum election timeout. This stops removed servers from disrupting the cluster.

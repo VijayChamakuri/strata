@@ -1,9 +1,11 @@
+#![forbid(unsafe_code)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use prost::Message as _;
 use strata_core::{Disk, NodeId, SplitMix64};
-use strata_log::{Log, LogConfig};
+use strata_log::{FsyncPolicy, Log, LogConfig};
 use strata_proto::v1::raft_message::Message;
 use strata_proto::v1::{
     AppendEntries, AppendEntriesResponse, Entry, InstallSnapshot, Member, Membership, RaftMessage,
@@ -17,6 +19,13 @@ const STATE_FILE: &str = "raft-state";
 const STATE_FRAME_BYTES: usize = 20;
 const SNAPSHOT_PREFIX: &str = "snapshot-";
 const RECORD_HEADER: usize = 9;
+
+pub const INJECTED: &[&str] = &[
+    #[cfg(feature = "injected-commit-without-majority")]
+    "injected-commit-without-majority",
+    #[cfg(feature = "injected-read-without-quorum")]
+    "injected-read-without-quorum",
+];
 
 #[derive(Debug, Clone, Copy)]
 pub struct RaftConfig {
@@ -47,7 +56,7 @@ impl Default for RaftConfig {
 pub enum Input {
     Tick,
     Message { from: NodeId, message: RaftMessage },
-    Propose(Vec<u8>),
+    Propose(Vec<Vec<u8>>),
     Snapshot { index: u64, data: Vec<u8> },
     ChangeMembership(Vec<Member>),
     Read(u64),
@@ -199,7 +208,11 @@ impl<D: Disk> Raft<D> {
         }
         let (term, voted_for) = load_hard_state(&mut disk)?;
         let snapshot = load_snapshot(&mut disk)?;
-        let mut log = Log::open(disk, config.log)?;
+        let unsynced = LogConfig {
+            fsync: FsyncPolicy::Never,
+            ..config.log
+        };
+        let mut log = Log::open(disk, unsynced)?;
         let (index, snapshot_term) = snapshot.as_ref().map_or((0, 0), |s| (s.index, s.term));
         let covered = log.first_offset() <= index
             && index <= log.next_offset()
@@ -219,6 +232,12 @@ impl<D: Disk> Raft<D> {
         let mut configs = vec![(index, base)];
         let mut terms = Vec::new();
         for (offset, record) in log.read(index, usize::MAX)? {
+            if offset != index + terms.len() as u64 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("raft log has a gap before offset {offset}"),
+                ));
+            }
             let entry = record_entry(&record);
             if entry.config {
                 configs.push((offset + 1, Membership::decode(entry.data.as_slice())?));
@@ -279,6 +298,10 @@ impl<D: Disk> Raft<D> {
         self.commit
     }
 
+    pub fn last_index(&self) -> u64 {
+        self.snapshot_index + self.terms.len() as u64
+    }
+
     pub fn log_terms(&self) -> &[u64] {
         &self.terms
     }
@@ -319,12 +342,15 @@ impl<D: Disk> Raft<D> {
         match input {
             Input::Tick => self.tick(now)?,
             Input::Message { from, message } => self.receive(now, from, message)?,
-            Input::Propose(data) => self.propose(data)?,
+            Input::Propose(batch) => self.propose(batch)?,
             Input::Snapshot { index, data } => self.take_snapshot(index, data)?,
             Input::ChangeMembership(voters) => self.change_membership(voters)?,
             Input::Read(id) => self.read(id)?,
         }
         self.apply()?;
+        if self.config.log.fsync == FsyncPolicy::Always {
+            self.log.sync()?;
+        }
         Ok(std::mem::take(&mut self.outputs))
     }
 
@@ -341,10 +367,6 @@ impl<D: Disk> Raft<D> {
     fn peers(&self) -> Vec<NodeId> {
         let ids: BTreeSet<NodeId> = members(self.membership()).collect();
         ids.into_iter().filter(|&id| id != self.id).collect()
-    }
-
-    fn last_index(&self) -> u64 {
-        self.snapshot_index + self.terms.len() as u64
     }
 
     fn term_at(&self, index: u64) -> Option<u64> {
@@ -463,7 +485,7 @@ impl<D: Disk> Raft<D> {
                 self.broadcast_append(now)?;
             }
         } else if now >= self.election_deadline {
-            if members(self.committed_membership().1).any(|id| id == self.id) {
+            if members(self.membership()).any(|id| id == self.id) {
                 self.start_election(now)?;
             } else {
                 self.reset_election_deadline(now);
@@ -562,11 +584,13 @@ impl<D: Disk> Raft<D> {
         self.role != Role::Leader
     }
 
-    fn propose(&mut self, data: Vec<u8>) -> io::Result<()> {
+    fn propose(&mut self, batch: Vec<Vec<u8>>) -> io::Result<()> {
         if self.not_leader() {
             return Ok(());
         }
-        self.append_own(data, false)?;
+        for data in batch {
+            self.append_own(data, false)?;
+        }
         #[cfg(feature = "injected-commit-without-majority")]
         {
             self.commit = self.last_index();
@@ -726,7 +750,7 @@ impl<D: Disk> Raft<D> {
         if prev >= self.snapshot_index
             && (prev > self.last_index() || self.term_at(prev) != Some(m.prev_log_term))
         {
-            let hint = self.last_index().min(prev - 1);
+            let hint = self.last_index().min(prev.saturating_sub(1));
             self.send_append_response(from, false, hint, m.read_round);
             return Ok(());
         }

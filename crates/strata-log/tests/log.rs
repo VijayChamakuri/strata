@@ -2,7 +2,7 @@ use std::io;
 
 use strata_core::Disk;
 use strata_log::{FsyncPolicy, Log, LogConfig, segment_name};
-use strata_sim::SimDisk;
+use strata_sim::{DiskFaults, SimDisk};
 
 fn config(fsync: FsyncPolicy) -> LogConfig {
     LogConfig {
@@ -19,11 +19,13 @@ fn read_all(log: &Log<SimDisk>) -> Vec<(u64, Vec<u8>)> {
     log.read(0, usize::MAX).unwrap()
 }
 
-fn frame(payload: &[u8]) -> Vec<u8> {
+fn frame(offset: u64, payload: &[u8]) -> Vec<u8> {
     let len = (payload.len() as u32).to_le_bytes();
-    let crc = crc32c::crc32c_append(crc32c::crc32c(&len), payload);
+    let crc = crc32c::crc32c_append(crc32c::crc32c(&len), &offset.to_le_bytes());
+    let crc = crc32c::crc32c_append(crc, payload);
     let mut frame = len.to_vec();
     frame.extend_from_slice(&crc.to_le_bytes());
+    frame.extend_from_slice(&offset.to_le_bytes());
     frame.extend_from_slice(payload);
     frame
 }
@@ -98,8 +100,8 @@ fn crash_with_fsync_never_recovers_a_prefix() {
 
 #[test]
 fn torn_tail_of_last_segment_is_truncated() {
-    let partial = frame(b"partial-record")[..11].to_vec();
-    let mut bad_crc = frame(b"bad-crc");
+    let partial = frame(10, b"partial-record")[..19].to_vec();
+    let mut bad_crc = frame(10, b"bad-crc");
     *bad_crc.last_mut().unwrap() ^= 0xFF;
     for tail in [partial, bad_crc, vec![1, 2, 3]] {
         let mut disk = log_with(10, FsyncPolicy::Always).into_disk();
@@ -132,13 +134,57 @@ fn zero_filled_tail_is_truncated() {
 }
 
 #[test]
+fn crash_during_an_unsynced_batch_recovers_a_prefix() {
+    for seed in 0..200 {
+        let faults = DiskFaults {
+            torn_writes: true,
+            fsync_lie_per_mille: 0,
+        };
+        let config = LogConfig {
+            segment_bytes: 4096,
+            fsync: FsyncPolicy::Never,
+        };
+        let mut log = Log::open(SimDisk::with_faults(seed, faults), config).unwrap();
+        log.append(&value(0)).unwrap();
+        log.sync().unwrap();
+        for i in 1..6 {
+            log.append(&value(i)).unwrap();
+        }
+        let mut disk = log.into_disk();
+        disk.crash();
+        let log = Log::open(disk, config).unwrap();
+        let recovered = read_all(&log);
+        let written: Vec<_> = (0..6).map(|i| (i, value(i))).collect();
+        assert!(!recovered.is_empty(), "seed {seed}");
+        assert_eq!(recovered, written[..recovered.len()], "seed {seed}");
+    }
+}
+
+#[test]
+fn reopening_without_a_crash_still_syncs_what_the_old_handle_left_unsynced() {
+    let log = log_with(5, FsyncPolicy::Never);
+    let mut log = Log::open(log.into_disk(), config(FsyncPolicy::Never)).unwrap();
+    for i in 5..10 {
+        log.append(&value(i)).unwrap();
+    }
+    log.sync().unwrap();
+    let mut disk = log.into_disk();
+    disk.crash();
+    let log = Log::open(disk, config(FsyncPolicy::Never)).unwrap();
+    assert_eq!(
+        read_all(&log),
+        (0..10).map(|i| (i, value(i))).collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn corrupt_record_before_the_tail_is_an_error() {
     let mut disk = log_with(10, FsyncPolicy::Always).into_disk();
     let last = disk.list().unwrap().pop().unwrap();
-    let mut bad_crc = frame(b"bad-crc");
+    let mut bad_crc = frame(10, b"bad-crc");
     *bad_crc.last_mut().unwrap() ^= 0xFF;
     disk.append(&last, &bad_crc).unwrap();
-    disk.append(&last, &frame(b"valid-after")).unwrap();
+    disk.append(&last, &frame(11, b"valid-after")).unwrap();
     let err = Log::open(disk, config(FsyncPolicy::Always)).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
 }
@@ -154,23 +200,46 @@ fn corruption_in_an_earlier_segment_is_an_error() {
 }
 
 #[test]
-fn missing_middle_segment_is_an_error() {
-    let disk = log_with(10, FsyncPolicy::Always).into_disk();
-    let mut gapped = SimDisk::default();
-    for (_, name) in disk
-        .list()
-        .unwrap()
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| *i != 1)
-    {
-        let bytes = disk
-            .read_at(name, 0, disk.len(name).unwrap() as usize)
-            .unwrap();
-        gapped.append(name, &bytes).unwrap();
-    }
-    let err = Log::open(gapped, config(FsyncPolicy::Always)).unwrap_err();
+fn offset_at_or_below_its_predecessor_is_an_error() {
+    let mut disk = log_with(10, FsyncPolicy::Always).into_disk();
+    let last = disk.list().unwrap().pop().unwrap();
+    disk.append(&last, &frame(4, b"again")).unwrap();
+    disk.append(&last, &frame(10, b"after")).unwrap();
+    let err = Log::open(disk, config(FsyncPolicy::Always)).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn a_record_at_the_largest_offset_is_refused_as_corrupt() {
+    let mut disk = SimDisk::default();
+    disk.append(&segment_name(0), &frame(u64::MAX, b"x"))
+        .unwrap();
+    let err = Log::open(disk, config(FsyncPolicy::Always)).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn explicit_offsets_keep_their_gaps_across_reopen() {
+    let mut log = Log::open(SimDisk::default(), config(FsyncPolicy::Always)).unwrap();
+    for offset in [3, 4, 9, 20, 21, 40] {
+        log.append_at(offset, &value(offset)).unwrap();
+    }
+    let log = Log::open(log.into_disk(), config(FsyncPolicy::Always)).unwrap();
+    assert_eq!((log.first_offset(), log.next_offset()), (3, 41));
+    assert_eq!(
+        log.read(5, 2).unwrap(),
+        vec![(9, value(9)), (20, value(20))]
+    );
+}
+
+#[test]
+fn sync_makes_unsynced_appends_in_every_segment_durable() {
+    let mut log = log_with(20, FsyncPolicy::Never);
+    log.sync().unwrap();
+    let mut disk = log.into_disk();
+    disk.crash();
+    let log = Log::open(disk, config(FsyncPolicy::Never)).unwrap();
+    assert_eq!(read_all(&log).len(), 20);
 }
 
 #[test]
@@ -258,4 +327,110 @@ fn reset_starts_an_empty_log_at_a_new_base() {
     let log = Log::open(log.into_disk(), config(FsyncPolicy::Always)).unwrap();
     assert_eq!((log.first_offset(), log.next_offset()), (100, 101));
     assert_eq!(read_all(&log), vec![(100, b"x".to_vec())]);
+}
+
+fn keyed(records: &[(&str, &str)]) -> Log<SimDisk> {
+    let mut log = Log::open(SimDisk::default(), config(FsyncPolicy::Always)).unwrap();
+    for (key, value) in records {
+        log.append(format!("{key}={value}").as_bytes()).unwrap();
+    }
+    log
+}
+
+fn classify(expired: bool) -> impl FnMut(&[u8]) -> (Vec<u8>, bool) {
+    move |payload| {
+        let text = String::from_utf8(payload.to_vec()).unwrap();
+        let (key, value) = text.split_once('=').unwrap();
+        (key.as_bytes().to_vec(), expired && value.is_empty())
+    }
+}
+
+fn texts(log: &Log<SimDisk>) -> Vec<(u64, String)> {
+    read_all(log)
+        .into_iter()
+        .map(|(offset, payload)| (offset, String::from_utf8(payload).unwrap()))
+        .collect()
+}
+
+const UPDATES: [(&str, &str); 12] = [
+    ("a", "1"),
+    ("b", "1"),
+    ("a", "2"),
+    ("c", "1"),
+    ("b", ""),
+    ("a", "3"),
+    ("d", "1"),
+    ("c", "2"),
+    ("e", "1"),
+    ("e", "2"),
+    ("e", "3"),
+    ("e", "4"),
+];
+
+fn record(offset: u64, text: &str) -> (u64, String) {
+    (offset, text.to_string())
+}
+
+#[test]
+fn compaction_keeps_the_newest_record_per_key_at_its_offset_in_closed_segments() {
+    let mut log = keyed(&UPDATES);
+    log.compact(classify(false)).unwrap();
+    let expected = vec![
+        record(4, "b="),
+        record(5, "a=3"),
+        record(6, "d=1"),
+        record(7, "c=2"),
+        record(9, "e=2"),
+        record(10, "e=3"),
+        record(11, "e=4"),
+    ];
+    assert_eq!(texts(&log), expected);
+    let mut log = Log::open(log.into_disk(), config(FsyncPolicy::Always)).unwrap();
+    assert_eq!(texts(&log), expected);
+    assert_eq!(log.append(b"f=1").unwrap(), 12);
+}
+
+#[test]
+fn tombstones_stay_until_the_caller_says_their_delay_passed() {
+    let mut log = keyed(&UPDATES);
+    log.compact(classify(false)).unwrap();
+    assert!(texts(&log).contains(&record(4, "b=")));
+    log.compact(classify(true)).unwrap();
+    assert!(!texts(&log).contains(&record(4, "b=")));
+}
+
+#[test]
+fn power_cut_at_any_step_of_compaction_leaves_the_old_or_the_new_segment() {
+    let original = texts(&keyed(&UPDATES));
+    let mut compacted = keyed(&UPDATES);
+    compacted.compact(classify(false)).unwrap();
+    let compacted = texts(&compacted);
+    let mut synced_but_not_swapped = 0;
+    for ops in 0..12 {
+        let mut log = keyed(&UPDATES);
+        log.disk_mut().fail_after(ops);
+        let _ = log.compact(classify(false));
+        let mut disk = log.into_disk();
+        disk.crash();
+        let names = disk.list().unwrap();
+        synced_but_not_swapped += names.iter().filter(|n| n.ends_with(".compact")).count();
+        let log = Log::open(disk, config(FsyncPolicy::Always)).unwrap();
+        let recovered = texts(&log);
+        assert!(
+            recovered.iter().all(|r| original.contains(r)),
+            "cut after {ops} ops"
+        );
+        assert!(
+            compacted.iter().all(|r| recovered.contains(r)),
+            "cut after {ops} ops"
+        );
+        let disk = log.into_disk();
+        assert!(
+            disk.list()
+                .unwrap()
+                .iter()
+                .all(|n| !n.ends_with(".compact"))
+        );
+    }
+    assert!(synced_but_not_swapped > 0);
 }

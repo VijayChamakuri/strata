@@ -56,13 +56,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (Some(profile), Some(from), Some(count), Some(millis), Some(out)) =
         (profile, from, count, millis, out)
     else {
-        return Err("usage: run_seeds --profile delay|faults|fsync-lies|membership --from N --count N --millis N --out PATH".into());
+        return Err("usage: run_seeds --profile delay|faults|fsync-lies|membership|topics --from N --count N --millis N --out PATH".into());
     };
     let sha = git(&["rev-parse", "HEAD"])?;
     let dirty = !git(&["status", "--porcelain"])?.is_empty();
     let config = SimConfig { millis, profile };
 
     let mut violations = Vec::new();
+    let mut unknown_seeds = Vec::new();
     let mut first_leader = Vec::new();
     let mut totals = Stats::default();
     let (mut checked_ok, mut checked_violation, mut checked_unknown) = (0, 0, 0);
@@ -80,10 +81,19 @@ fn main() -> Result<(), Box<dyn Error>> {
         totals.snapshots += stats.snapshots;
         totals.install_snapshots += stats.install_snapshots;
         totals.membership_changes += stats.membership_changes;
+        totals.produced += stats.produced;
+        totals.fetched += stats.fetched;
+        totals.commits_accepted += stats.commits_accepted;
+        totals.commits_rejected += stats.commits_rejected;
+        totals.compactions += stats.compactions;
+        totals.generations += stats.generations;
         match report.linearizability {
             Some(Outcome::Ok) => checked_ok += 1,
             Some(Outcome::Violation { .. }) => checked_violation += 1,
-            Some(Outcome::Unknown { .. }) => checked_unknown += 1,
+            Some(Outcome::Unknown { .. }) => {
+                checked_unknown += 1;
+                unknown_seeds.push(seed);
+            }
             None => {}
         }
         first_leader.extend(report.first_leader_ms);
@@ -98,6 +108,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         first_leader.get(index).copied()
     };
 
+    let injected = [strata_raft::INJECTED, strata_broker::INJECTED].concat();
     let report = json!({
         "command": command,
         "git_sha": sha,
@@ -105,6 +116,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         "os": env::consts::OS,
         "arch": env::consts::ARCH,
         "cpu": cpu(),
+        "injected": injected,
         "profile": profile.name(),
         "seed_from": from,
         "seed_count": count,
@@ -121,10 +133,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         "snapshots": totals.snapshots,
         "install_snapshots_sent": totals.install_snapshots,
         "membership_changes": totals.membership_changes,
+        "records_produced": totals.produced,
+        "records_fetched": totals.fetched,
+        "commits_accepted": totals.commits_accepted,
+        "commits_rejected": totals.commits_rejected,
+        "compactions": totals.compactions,
+        "group_generations": totals.generations,
         "checker": {
             "ok": checked_ok,
             "violation": checked_violation,
             "unknown": checked_unknown,
+            "unknown_seeds": unknown_seeds,
         },
         "violation_count": violations.len(),
         "violations": violations,

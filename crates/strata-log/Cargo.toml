@@ -9,6 +9,7 @@ crc32c.workspace = true
 strata-core.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 serde_json.workspace = true
 strata-server.workspace = true
 strata-sim.workspace = true

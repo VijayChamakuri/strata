@@ -86,3 +86,55 @@ cargo run -p strata-server --release --example real_cluster -- --kills 20 --out 
 ```
 
 The recovery goal was a median under 1,000 ms; this run's median is 236.5 ms. With the 150-300 ms election timeout, most of the recovery time is the wait for followers to notice the leader is gone.
+
+## M5: topics, consumer groups, group commit, compaction
+
+### Simulator (virtual time)
+
+Each run is fully determined by its seed and profile. The `topics` profile adds producers, consumer group members and compaction to `faults` ([ADR 0007](docs/adr/0007-topics-groups-group-commit-compaction.md)). These runs are on the tree after every M5 fix.
+
+| profile | seeds | virtual ms per run | runs | violations | checker ok / violation / unknown | crashes | partitions | membership changes | snapshots / InstallSnapshot sent | ops completed / indeterminate / failed | JSON |
+|---------|-------|-------------------:|-----:|-----------:|----------------------------------|--------:|-----------:|-------------------:|---------------------------------:|---------------------------------------:|------|
+| faults | 0-9999 | 10000 | 10,000 | 0 | 10,000 / 0 / 0 | 34,974 | 31,835 | 0 | 103,418 / 770,645 | 4,661,224 / 73,756 / 1,400,011 | [results/m5/faults-0-9999.json](results/m5/faults-0-9999.json) |
+| membership | 0-9999 | 10000 | 10,000 | 0 | 10,000 / 0 / 0 | 34,736 | 31,650 | 36,423 | 122,714 / 642,832 | 4,524,565 / 86,876 / 1,467,706 | [results/m5/membership-0-9999.json](results/m5/membership-0-9999.json) |
+| topics | 0-9999 | 10000 | 10,000 | 0 | 10,000 / 0 / 0 | 35,037 | 31,678 | 0 | 157,084 / 1,368,544 | 4,673,708 / 72,181 / 1,392,974 | [results/m5/topics-0-9999.json](results/m5/topics-0-9999.json) |
+
+In the `topics` run, 2,013,797 records were acknowledged, 1,152,513 were fetched, 200,927 offset commits were accepted and 142,284 rejected (stale generation or not the owner), compaction ran 911,581 times, and groups moved through 324,897 generations.
+
+```sh
+cargo run -p strata-sim --release --example run_seeds -- --profile faults --from 0 --count 10000 --millis 10000 --out results/m5/faults-0-9999.json
+cargo run -p strata-sim --release --example run_seeds -- --profile membership --from 0 --count 10000 --millis 10000 --out results/m5/membership-0-9999.json
+cargo run -p strata-sim --release --example run_seeds -- --profile topics --from 0 --count 10000 --millis 10000 --out results/m5/topics-0-9999.json
+```
+
+The first measured run of all three profiles, on commit b7b6e3b, found a real bug: `membership` seed 8622 ended with no leader (1 violation in 10,000; `faults` and `topics` had 0). It is fixed ([seed 8622](seeds/m5/8622.md)), and the table above is the re-run after the fix. The first run's JSON is kept in [results/m5/pre-fix/](results/m5/pre-fix/); it was moved there after the run, so its recorded `--out` path names `results/m5/`.
+
+### Injected bugs (injected, never counted as found)
+
+| injected bug | profile | seeds | runs that caught it | JSON |
+|--------------|---------|-------|--------------------:|------|
+| `injected-read-without-quorum` | faults | 0-499 | 77 (15.4%), all as linearizability violations | [results/m5/injected-read-faults-0-499.json](results/m5/injected-read-faults-0-499.json) |
+| `injected-commit-stale-generation` | topics | 0-499 | 22 (4.4%), all as `offset-regression`, first at seed 16 | [results/m5/injected-generation-topics-0-499.json](results/m5/injected-generation-topics-0-499.json) |
+
+```sh
+cargo run -p strata-sim --release --features strata-raft/injected-read-without-quorum --example run_seeds -- --profile faults --from 0 --count 500 --millis 10000 --out results/m5/injected-read-faults-0-499.json
+cargo run -p strata-sim --release --features strata-broker/injected-commit-stale-generation --example run_seeds -- --profile topics --from 0 --count 500 --millis 10000 --out results/m5/injected-generation-topics-0-499.json
+```
+
+The read rate rose because two in three partitions now isolate the current leader and clients issue seven gets in eight while a partition is active. The target was at least 10%.
+
+### Group commit: Mac development check, not comparable to Linux results
+
+Three `strata serve` processes on 127.0.0.1 (ports 7101-7103 and 7111-7113) on an Apple M2, fsync on every sync (`STRATA_FSYNC=always`, `F_FULLFSYNC`), one topic with 3 partitions, 32 concurrent producers each sending one 1 KiB record per produce, a 5-second warm-up and a 30-second measured window. Latency is from client send to the acknowledged produce.
+
+| group commit | writes in 30 s | writes/s | p50 (ms) | p99 (ms) | max (ms) | JSON |
+|--------------|---------------:|---------:|---------:|---------:|---------:|------|
+| on | 36,143 | 1,204.8 | 25.18 | 84.43 | 152.75 | [results/m5/produce-gc-on-mac.json](results/m5/produce-gc-on-mac.json) |
+| off | 4,412 | 147.1 | 216.53 | 274.96 | 440.43 | [results/m5/produce-gc-off-mac.json](results/m5/produce-gc-off-mac.json) |
+
+```sh
+cargo run -p strata-server --release --example produce_bench -- --group-commit on --out results/m5/produce-gc-on-mac.json
+cargo run -p strata-server --release --example produce_bench -- --group-commit off --out results/m5/produce-gc-off-mac.json
+```
+
+The target was at least 5x the writes/s of group commit off; this run gives 8.2x (1,204.8 / 147.1). Each setting was run once. With it off, the leader syncs and replicates one proposal per step, so 32 producers queue behind one fsync at a time.

@@ -7,6 +7,7 @@ members = [
     "crates/strata-log",
     "crates/strata-check",
     "crates/strata-kv",
+    "crates/strata-broker",
     "crates/strata-raft",
     "crates/strata-server",
 ]
@@ -22,6 +23,7 @@ strata-proto = { path = "crates/strata-proto" }
 strata-log = { path = "crates/strata-log" }
 strata-check = { path = "crates/strata-check" }
 strata-kv = { path = "crates/strata-kv" }
+strata-broker = { path = "crates/strata-broker" }
 strata-raft = { path = "crates/strata-raft" }
 strata-server = { path = "crates/strata-server" }
 strata-sim = { path = "crates/strata-sim" }
@@ -34,3 +36,4 @@ tonic-prost-build = "0.14.9"
 protoc-bin-vendored = "3.3.0"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
 tempfile = "3.27.0"
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
