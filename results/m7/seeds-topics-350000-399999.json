@@ -1,0 +1,60 @@
+{
+  "arch": "aarch64",
+  "checker": {
+    "ok": 49999,
+    "unknown": 1,
+    "unknown_seeds": [
+      350371
+    ],
+    "violation": 0
+  },
+  "command": [
+    "target/release/examples/run_seeds",
+    "--profile",
+    "topics",
+    "--from",
+    "350000",
+    "--count",
+    "50000",
+    "--millis",
+    "10000",
+    "--out",
+    "results/m7/seeds-topics-350000-399999.json"
+  ],
+  "commits_accepted": 1005287,
+  "commits_rejected": 711037,
+  "compactions": 4556982,
+  "cpu": "Apple M2",
+  "crashes": 175968,
+  "duplicates_suppressed": 11361,
+  "first_leader_virtual_ms": {
+    "max": 4266,
+    "median": 213,
+    "min": 152,
+    "p99": 1785,
+    "runs_measured": 50000
+  },
+  "git_dirty": false,
+  "git_sha": "c0f20d5e3b08eb2f2bde804147edb96eb75a7fe1",
+  "group_generations": 1616592,
+  "injected": [],
+  "install_snapshots_sent": 6888444,
+  "membership_changes": 0,
+  "messages_dropped": 22236193,
+  "messages_duplicated": 2204766,
+  "ops_completed": 23349010,
+  "ops_failed": 7006079,
+  "ops_indeterminate": 360683,
+  "os": "macos",
+  "partitions": 159285,
+  "profile": "topics",
+  "records_fetched": 5752351,
+  "records_produced": 10058399,
+  "runs": 50000,
+  "seed_count": 50000,
+  "seed_from": 350000,
+  "snapshots": 787693,
+  "violation_count": 0,
+  "violations": [],
+  "virtual_millis_per_run": 10000
+}
