@@ -3076,5 +3076,873 @@
         ]
       }
     ]
+  },
+  "after_pin_fix": {
+    "scenario": "Same scenario as after_follower_restart, on the build where a follower keeps its pin while a snapshot is transferred to it and installed (the silence timeout counts from its acknowledgment) and a leader re-elected with the same id keeps its pins (STRATA_CATCH_UP_ENTRIES 5,000 and STRATA_MAX_PINNED_ENTRIES 1,000,000, both defaults). snapshots_streamed is strata_install_snapshot_sends_total summed over all nodes. caught_up_at_s and restarted_node_samples are defined as in after_catch_up_window.",
+    "trials": [
+      {
+        "git_sha": "8ad0c7ca533ead15927daf6d74a84962d3301539",
+        "result": {
+          "errors": 1242,
+          "errors_by_kind": {
+            "strata:NotLeader": 1242
+          },
+          "latency_ms": {
+            "max": 276.479,
+            "min": 0.825,
+            "p50": 2.597,
+            "p99": 22.255,
+            "p999": 93.759
+          },
+          "ops": 242454,
+          "ops_per_s": 4040.9,
+          "raft_nodes": {
+            "end": [
+              {
+                "endpoint": "127.0.0.1:7101",
+                "leader": true,
+                "snapshots_installed": 1,
+                "term": 6
+              },
+              {
+                "endpoint": "127.0.0.1:7102",
+                "leader": false,
+                "snapshots_installed": 0,
+                "term": 6
+              },
+              {
+                "endpoint": "127.0.0.1:7103",
+                "leader": false,
+                "snapshots_installed": 0,
+                "term": 6
+              }
+            ],
+            "start": [
+              {
+                "endpoint": "127.0.0.1:7101",
+                "leader": false,
+                "snapshots_installed": 0,
+                "term": 3
+              },
+              {
+                "endpoint": "127.0.0.1:7102",
+                "leader": false,
+                "snapshots_installed": 0,
+                "term": 3
+              },
+              {
+                "endpoint": "127.0.0.1:7103",
+                "leader": true,
+                "snapshots_installed": 0,
+                "term": 3
+              }
+            ]
+          }
+        },
+        "stopped_node": 1,
+        "leader_at_stop": 3,
+        "stopped_at_s": 20.809,
+        "restarted_at_s": 40.926,
+        "leader_commit_at_restart": 205072,
+        "load_end_s": 70.755,
+        "ship_calls": 3,
+        "ship_total_seconds": 6.849654359,
+        "ship_max_seconds": 3.354675187,
+        "largest_snapshot_bytes": 231826163,
+        "snapshot_heartbeats_queued": 158,
+        "transfers_in_flight_s": [
+          41.938,
+          50.066
+        ],
+        "terms_while_transfers_in_flight": [
+          3,
+          4
+        ],
+        "leaders_while_transfers_in_flight": [
+          2,
+          3
+        ],
+        "term_changes": [
+          {
+            "between_s": [
+              42.947,
+              43.957
+            ],
+            "terms_before": [
+              3
+            ],
+            "terms_after": [
+              4
+            ],
+            "during_transfer_window": true
+          },
+          {
+            "between_s": [
+              69.383,
+              70.386
+            ],
+            "terms_before": [
+              4
+            ],
+            "terms_after": [
+              6
+            ],
+            "during_transfer_window": false
+          }
+        ],
+        "leader_changes_by_node": [
+          null,
+          2,
+          2
+        ],
+        "term_by_node": [
+          6,
+          6,
+          6
+        ],
+        "converged_at_s": 71.258,
+        "converged_after_load_end_s": 0.503,
+        "applied_index_by_node": [
+          280452,
+          280452,
+          280452
+        ],
+        "follower_failed_to_catch_up": false,
+        "caught_up_at_s": 55.291,
+        "caught_up_after_restart_s": 14.365,
+        "caught_up_before_load_end": true,
+        "restarted_node_samples": [
+          [
+            41.938,
+            85299,
+            206707
+          ],
+          [
+            42.947,
+            85299,
+            209338
+          ],
+          [
+            43.957,
+            85299,
+            210322
+          ],
+          [
+            44.983,
+            85299,
+            212680
+          ],
+          [
+            46.009,
+            85299,
+            214599
+          ],
+          [
+            47.019,
+            85299,
+            216443
+          ],
+          [
+            48.044,
+            85299,
+            218166
+          ],
+          [
+            49.049,
+            85299,
+            220803
+          ],
+          [
+            50.066,
+            209776,
+            223788
+          ],
+          [
+            51.091,
+            216368,
+            225625
+          ],
+          [
+            52.118,
+            221104,
+            226658
+          ],
+          [
+            53.172,
+            223856,
+            227251
+          ],
+          [
+            54.277,
+            226096,
+            227729
+          ],
+          [
+            55.291,
+            228694,
+            228726
+          ],
+          [
+            56.294,
+            230827,
+            230836
+          ],
+          [
+            57.298,
+            232391,
+            232405
+          ],
+          [
+            58.303,
+            237095,
+            237097
+          ],
+          [
+            59.314,
+            241655,
+            241700
+          ],
+          [
+            60.32,
+            245034,
+            245050
+          ],
+          [
+            61.328,
+            249623,
+            249648
+          ],
+          [
+            62.334,
+            254514,
+            254541
+          ],
+          [
+            63.338,
+            258321,
+            258332
+          ],
+          [
+            64.342,
+            259987,
+            260003
+          ],
+          [
+            65.353,
+            262580,
+            262610
+          ],
+          [
+            66.36,
+            265274,
+            265283
+          ],
+          [
+            67.373,
+            267817,
+            267833
+          ],
+          [
+            68.38,
+            272850,
+            272879
+          ],
+          [
+            69.383,
+            278033,
+            278037
+          ],
+          [
+            70.386,
+            279634,
+            279618
+          ],
+          [
+            70.755,
+            280452,
+            280452
+          ],
+          [
+            71.258,
+            280452,
+            280452
+          ]
+        ],
+        "snapshots_streamed": 2
+      },
+      {
+        "git_sha": "8ad0c7ca533ead15927daf6d74a84962d3301539",
+        "result": {
+          "errors": 847,
+          "errors_by_kind": {
+            "strata:NotLeader": 847
+          },
+          "latency_ms": {
+            "max": 823.295,
+            "min": 0.835,
+            "p50": 4.499,
+            "p99": 38.879,
+            "p999": 155.263
+          },
+          "ops": 133464,
+          "ops_per_s": 2224.4,
+          "raft_nodes": {
+            "end": [
+              {
+                "endpoint": "127.0.0.1:7101",
+                "leader": true,
+                "snapshots_installed": 0,
+                "term": 7
+              },
+              {
+                "endpoint": "127.0.0.1:7102",
+                "leader": false,
+                "snapshots_installed": 1,
+                "term": 7
+              },
+              {
+                "endpoint": "127.0.0.1:7103",
+                "leader": false,
+                "snapshots_installed": 0,
+                "term": 7
+              }
+            ],
+            "start": [
+              {
+                "endpoint": "127.0.0.1:7101",
+                "leader": false,
+                "snapshots_installed": 0,
+                "term": 1
+              },
+              {
+                "endpoint": "127.0.0.1:7102",
+                "leader": false,
+                "snapshots_installed": 0,
+                "term": 1
+              },
+              {
+                "endpoint": "127.0.0.1:7103",
+                "leader": true,
+                "snapshots_installed": 0,
+                "term": 1
+              }
+            ]
+          }
+        },
+        "stopped_node": 2,
+        "leader_at_stop": 1,
+        "stopped_at_s": 20.697,
+        "restarted_at_s": 40.918,
+        "leader_commit_at_restart": 78859,
+        "load_end_s": 70.399,
+        "ship_calls": 2,
+        "ship_total_seconds": 1.526530723,
+        "ship_max_seconds": 0.924868226,
+        "largest_snapshot_bytes": 88519181,
+        "snapshot_heartbeats_queued": 64,
+        "transfers_in_flight_s": [
+          41.939,
+          44.986
+        ],
+        "terms_while_transfers_in_flight": [
+          7
+        ],
+        "leaders_while_transfers_in_flight": [
+          1
+        ],
+        "term_changes": [
+          {
+            "between_s": [
+              11.497,
+              12.527
+            ],
+            "terms_before": [
+              1
+            ],
+            "terms_after": [
+              5
+            ],
+            "during_transfer_window": false
+          },
+          {
+            "between_s": [
+              16.632,
+              17.641
+            ],
+            "terms_before": [
+              5
+            ],
+            "terms_after": [
+              7
+            ],
+            "during_transfer_window": false
+          }
+        ],
+        "leader_changes_by_node": [
+          1,
+          null,
+          1
+        ],
+        "term_by_node": [
+          7,
+          7,
+          7
+        ],
+        "converged_at_s": 70.902,
+        "converged_after_load_end_s": 0.503,
+        "applied_index_by_node": [
+          166834,
+          166834,
+          166834
+        ],
+        "follower_failed_to_catch_up": false,
+        "caught_up_at_s": 46.002,
+        "caught_up_after_restart_s": 5.084,
+        "caught_up_before_load_end": true,
+        "restarted_node_samples": [
+          [
+            41.939,
+            50509,
+            80739
+          ],
+          [
+            42.955,
+            50509,
+            82347
+          ],
+          [
+            43.975,
+            50509,
+            84808
+          ],
+          [
+            44.986,
+            78980,
+            86585
+          ],
+          [
+            46.002,
+            90279,
+            90295
+          ],
+          [
+            47.011,
+            96186,
+            96186
+          ],
+          [
+            48.019,
+            101894,
+            101910
+          ],
+          [
+            49.024,
+            107826,
+            107826
+          ],
+          [
+            50.061,
+            109440,
+            109469
+          ],
+          [
+            51.11,
+            110686,
+            110686
+          ],
+          [
+            52.127,
+            111265,
+            111264
+          ],
+          [
+            53.131,
+            113457,
+            113473
+          ],
+          [
+            54.15,
+            115706,
+            115706
+          ],
+          [
+            55.155,
+            120149,
+            120157
+          ],
+          [
+            56.165,
+            126265,
+            126288
+          ],
+          [
+            57.168,
+            131967,
+            131978
+          ],
+          [
+            58.186,
+            136151,
+            136155
+          ],
+          [
+            59.199,
+            139993,
+            139997
+          ],
+          [
+            60.215,
+            143065,
+            143080
+          ],
+          [
+            61.266,
+            144894,
+            144909
+          ],
+          [
+            62.297,
+            145703,
+            145704
+          ],
+          [
+            63.302,
+            147820,
+            147825
+          ],
+          [
+            64.318,
+            150393,
+            150407
+          ],
+          [
+            65.327,
+            153031,
+            153031
+          ],
+          [
+            66.354,
+            156947,
+            156963
+          ],
+          [
+            67.367,
+            160132,
+            160132
+          ],
+          [
+            68.377,
+            163158,
+            163167
+          ],
+          [
+            69.474,
+            164863,
+            164863
+          ],
+          [
+            70.399,
+            166834,
+            166834
+          ],
+          [
+            70.902,
+            166834,
+            166834
+          ]
+        ],
+        "snapshots_streamed": 1
+      },
+      {
+        "git_sha": "8ad0c7ca533ead15927daf6d74a84962d3301539",
+        "result": {
+          "errors": 0,
+          "errors_by_kind": {},
+          "latency_ms": {
+            "max": 1158.143,
+            "min": 0.805,
+            "p50": 2.201,
+            "p99": 18.527,
+            "p999": 60.671
+          },
+          "ops": 277347,
+          "ops_per_s": 4622.45,
+          "raft_nodes": {
+            "end": [
+              {
+                "endpoint": "127.0.0.1:7101",
+                "leader": false,
+                "snapshots_installed": 1,
+                "term": 3
+              },
+              {
+                "endpoint": "127.0.0.1:7102",
+                "leader": false,
+                "snapshots_installed": 0,
+                "term": 3
+              },
+              {
+                "endpoint": "127.0.0.1:7103",
+                "leader": true,
+                "snapshots_installed": 0,
+                "term": 3
+              }
+            ],
+            "start": [
+              {
+                "endpoint": "127.0.0.1:7101",
+                "leader": false,
+                "snapshots_installed": 0,
+                "term": 1
+              },
+              {
+                "endpoint": "127.0.0.1:7102",
+                "leader": false,
+                "snapshots_installed": 0,
+                "term": 1
+              },
+              {
+                "endpoint": "127.0.0.1:7103",
+                "leader": true,
+                "snapshots_installed": 0,
+                "term": 1
+              }
+            ]
+          }
+        },
+        "stopped_node": 1,
+        "leader_at_stop": 3,
+        "stopped_at_s": 20.516,
+        "restarted_at_s": 40.558,
+        "leader_commit_at_restart": 169121,
+        "load_end_s": 70.251,
+        "ship_calls": 1,
+        "ship_total_seconds": 1.130176312,
+        "ship_max_seconds": 1.130176312,
+        "largest_snapshot_bytes": 177772181,
+        "snapshot_heartbeats_queued": 60,
+        "transfers_in_flight_s": [
+          41.562,
+          44.592
+        ],
+        "terms_while_transfers_in_flight": [
+          1,
+          2
+        ],
+        "leaders_while_transfers_in_flight": [
+          0,
+          3
+        ],
+        "term_changes": [
+          {
+            "between_s": [
+              43.586,
+              44.592
+            ],
+            "terms_before": [
+              1
+            ],
+            "terms_after": [
+              1,
+              2
+            ],
+            "during_transfer_window": true
+          },
+          {
+            "between_s": [
+              44.592,
+              45.596
+            ],
+            "terms_before": [
+              1,
+              2
+            ],
+            "terms_after": [
+              3
+            ],
+            "during_transfer_window": false
+          }
+        ],
+        "leader_changes_by_node": [
+          null,
+          0,
+          0
+        ],
+        "term_by_node": [
+          3,
+          3,
+          3
+        ],
+        "converged_at_s": 70.753,
+        "converged_after_load_end_s": 0.502,
+        "applied_index_by_node": [
+          294432,
+          294432,
+          294432
+        ],
+        "follower_failed_to_catch_up": false,
+        "caught_up_at_s": 46.6,
+        "caught_up_after_restart_s": 6.042,
+        "caught_up_before_load_end": true,
+        "restarted_node_samples": [
+          [
+            41.562,
+            57938,
+            171918
+          ],
+          [
+            42.584,
+            57938,
+            173764
+          ],
+          [
+            43.586,
+            57938,
+            176081
+          ],
+          [
+            44.592,
+            57938,
+            176776
+          ],
+          [
+            45.596,
+            170297,
+            177212
+          ],
+          [
+            46.6,
+            179726,
+            179736
+          ],
+          [
+            47.603,
+            184798,
+            184814
+          ],
+          [
+            48.604,
+            191670,
+            191684
+          ],
+          [
+            49.606,
+            197624,
+            197634
+          ],
+          [
+            50.614,
+            201748,
+            201764
+          ],
+          [
+            51.618,
+            205535,
+            205551
+          ],
+          [
+            52.62,
+            209016,
+            209032
+          ],
+          [
+            53.623,
+            215641,
+            215664
+          ],
+          [
+            54.624,
+            222013,
+            222031
+          ],
+          [
+            55.63,
+            227409,
+            227428
+          ],
+          [
+            56.633,
+            230407,
+            230423
+          ],
+          [
+            57.634,
+            232754,
+            232757
+          ],
+          [
+            58.636,
+            238056,
+            238066
+          ],
+          [
+            59.638,
+            243103,
+            243119
+          ],
+          [
+            60.642,
+            247863,
+            247884
+          ],
+          [
+            61.645,
+            251425,
+            251440
+          ],
+          [
+            62.648,
+            253898,
+            253905
+          ],
+          [
+            63.653,
+            257175,
+            257221
+          ],
+          [
+            64.657,
+            263639,
+            263658
+          ],
+          [
+            65.664,
+            270312,
+            270360
+          ],
+          [
+            66.673,
+            274877,
+            274894
+          ],
+          [
+            67.678,
+            279211,
+            279227
+          ],
+          [
+            68.681,
+            285122,
+            285129
+          ],
+          [
+            69.683,
+            291029,
+            291045
+          ],
+          [
+            70.251,
+            294432,
+            294432
+          ],
+          [
+            70.753,
+            294432,
+            294432
+          ]
+        ],
+        "snapshots_streamed": 1
+      }
+    ]
   }
 }
