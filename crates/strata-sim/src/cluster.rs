@@ -495,14 +495,8 @@ impl Simulation {
             return Ok(());
         };
         let leader = self.nodes[l].raft.as_ref().expect("leaders are up");
-        let current: BTreeSet<NodeId> = leader
-            .committed_membership()
-            .1
-            .voters
-            .iter()
-            .map(|m| m.id)
-            .collect();
         let before = leader.membership().clone();
+        let current: BTreeSet<NodeId> = before.voters.iter().map(|m| m.id).collect();
         let spares: Vec<NodeId> = (1..=self.nodes.len() as u64)
             .filter(|id| !current.contains(id))
             .collect();
