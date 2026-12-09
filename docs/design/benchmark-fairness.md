@@ -7,7 +7,7 @@ Every Linux comparison number in `BENCHMARKS.md` and `README.md` comes from runn
 - Cloud and region: AWS `us-east-2` (US East, Ohio), single cluster placement group.
 - Instances: 3 server nodes and 1 client node, all `i4i.xlarge` (4 vCPU Intel Xeon 8375C, 32 GiB RAM, one 937 GB local NVMe SSD, up to 10 Gbps networking).
 - Storage: root volume 20 GiB `gp3` EBS; every system's data directory is on the local NVMe formatted `ext4` (`noatime`) mounted at `/data`.
-- Deployment: plain Linux processes on Ubuntu 24.04 (no Kubernetes, no containers). Only one system runs at a time, and `/data/<system>` is wiped clean before each system starts, before `recovery`, and before Strata's `log-produce` c64 and `log-consume` runs (to avoid hitting Strata's documented 4 MiB unchunked `InstallSnapshot` limit across consecutive topic runs).
+- Deployment: plain Linux processes on Ubuntu 24.04 (no Kubernetes, no containers). Only one system runs at a time, and `/data/<system>` is wiped clean and the cluster restarted before every workload run for every system.
 - Network: intra-VPC traffic only inside one security group; no public service ports.
 
 ## Pinned versions and durability settings
