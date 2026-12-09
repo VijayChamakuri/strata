@@ -99,7 +99,7 @@ impl Maintenance for FakeEtcd {
 }
 
 #[tokio::test]
-async fn strata_driver_runs_all_workloads_against_real_cluster() {
+async fn strata_driver_completes_kv_and_log_ops_against_real_cluster() {
     let dir = tempfile::tempdir().unwrap();
     let mut client_listeners = Vec::new();
     let mut peer_listeners = Vec::new();
@@ -136,71 +136,55 @@ async fn strata_driver_runs_all_workloads_against_real_cluster() {
     }
     let driver = StrataDriver::connect(client_addrs.clone()).unwrap();
 
-    for _ in 0..80 {
-        if driver.leader_endpoint().await.is_ok() {
-            break;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let leader = loop {
+            if let Ok(leader) = driver.leader_endpoint().await {
+                break leader;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert!(client_addrs.contains(&leader));
+
+        let value = vec![b'v'; 256];
+        for op_id in 1..=16 {
+            tokio::try_join!(
+                driver.put(1, op_id, b"key-1".to_vec(), value.clone()),
+                driver.put(2, op_id, b"key-2".to_vec(), value.clone()),
+            )
+            .unwrap();
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let leader = driver.leader_endpoint().await.unwrap();
-    assert!(client_addrs.contains(&leader));
+        for (client_id, key) in [(1, b"key-1"), (2, b"key-2")] {
+            let read = driver.get(client_id, 17, key.to_vec()).await.unwrap();
+            assert_eq!(read.as_deref(), Some(value.as_slice()));
+        }
 
-    let write_res = run_kv_write(
-        driver.clone(),
-        2,
-        256,
-        Duration::from_millis(50),
-        Duration::from_millis(200),
-    )
-    .await;
-    assert!(write_res.ops > 0);
-    assert_eq!(write_res.errors, 0);
+        let topic = "bench-log";
+        driver.create_topic(topic, 3).await.unwrap();
+        for partition in 0..3 {
+            let records: Vec<_> = (0..16u8)
+                .map(|offset| (u64::from(offset), vec![offset; 1024]))
+                .collect();
+            for (expected, value) in &records {
+                let offset = driver
+                    .produce(topic, partition, b"key".to_vec(), value.clone())
+                    .await
+                    .unwrap();
+                assert_eq!(offset, *expected);
+            }
+            assert_eq!(
+                driver.fetch(topic, partition, 0, 16).await.unwrap(),
+                records
+            );
+        }
 
-    let read_res = run_kv_read(
-        driver.clone(),
-        2,
-        256,
-        Duration::from_millis(50),
-        Duration::from_millis(200),
-    )
+        let status = driver.raft_status().await;
+        let raft = status.as_array().unwrap();
+        assert_eq!(raft.len(), 3);
+        assert!(raft.iter().all(|n| n["term"].as_u64() >= Some(1)));
+        assert_eq!(raft.iter().filter(|n| n["leader"] == true).count(), 1);
+    })
     .await
-    .unwrap();
-    assert!(read_res.ops > 0);
-    assert_eq!(read_res.errors, 0);
-
-    let prod_res = run_log_produce(
-        driver.clone(),
-        "bench-prod",
-        3,
-        2,
-        1024,
-        Duration::from_millis(50),
-        Duration::from_millis(200),
-    )
-    .await
-    .unwrap();
-    assert!(prod_res.ops > 0);
-    assert_eq!(prod_res.errors, 0);
-    let status = driver.raft_status().await;
-    let raft = status.as_array().unwrap();
-    assert_eq!(raft.len(), 3);
-    assert!(raft.iter().all(|n| n["term"].as_u64() >= Some(1)));
-    assert_eq!(raft.iter().filter(|n| n["leader"] == true).count(), 1);
-
-    let cons_res = run_log_consume(
-        driver.clone(),
-        "bench-cons",
-        3,
-        50,
-        1024,
-        Duration::from_millis(50),
-        Duration::from_millis(250),
-    )
-    .await
-    .unwrap();
-    assert!(cons_res.produced > 0);
-    assert!(cons_res.consumed > 0);
-    assert_eq!(cons_res.produce_errors, 0);
+    .expect("cluster did not complete the requested operations in 30 seconds");
 
     for node in nodes {
         node.stop().await.unwrap();
