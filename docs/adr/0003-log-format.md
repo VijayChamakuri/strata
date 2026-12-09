@@ -17,7 +17,7 @@ The offset index lives in memory only. `Log::open` rebuilds it by scanning every
 ## Recovery
 
 - In the last segment, a short frame, or a CRC-failing frame followed only by zero bytes to the end of the file, is a torn write: the tail is truncated from that frame onwards, synced, and appends continue at the next offset. This covers a frame cut off at the end of the file, an all-zero remainder, and, since group commit leaves several unsynced frames, a partial frame followed by a zero-filled rest (seed 87).
-- Any other bad frame, a bad frame in an earlier segment, an offset that does not increase, or a malformed segment name makes `open` fail. A missing middle segment can no longer be told apart from a compaction gap here; `Raft::open` still refuses it for the Raft log.
+- Any other bad frame, a bad frame in an earlier segment, an offset that does not increase or is `u64::MAX`, or a malformed segment name makes `open` fail. A missing middle segment can no longer be told apart from a compaction gap here; `Raft::open` still refuses it for the Raft log.
 - `open` removes a leftover `<segment>.compact` file from an interrupted compaction.
 - After a failed write or fsync the log refuses further appends until it is reopened, because the on-disk tail is unknown.
 - `truncate_after(offset)` removes every record at or after `offset`: later segments are removed newest first (`FsDisk::remove` syncs the directory), then the containing segment is truncated and synced. A crash part-way leaves a longer valid prefix, never a gap.

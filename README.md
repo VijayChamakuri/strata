@@ -69,7 +69,7 @@ Seed 17131 is a real bug the simulator found in M4: a joining node snapshotted a
 cargo run -p strata-sim --release --example run_seeds -- --profile membership --from 17131 --count 1 --millis 10000 --out /tmp/strata-replay.json
 ```
 
-M5's real finds are in [seeds/m5](seeds/m5): a torn group-commit batch (`faults` seed 87), a reopened partition log that skipped a sync (`topics` seed 2), voters that never campaigned after restarting from an older snapshot (`membership` seed 8622), and a malformed AppendEntries found by the `raft_step` fuzzer.
+M5's real finds are in [seeds/m5](seeds/m5): a torn group-commit batch (`faults` seed 87), a reopened partition log that skipped a sync (`topics` seed 2), voters that never campaigned after restarting from an older snapshot (`membership` seed 8622), a malformed AppendEntries found by the `raft_step` fuzzer, and a segment offset overflow found by the `log_frames` fuzzer.
 
 `serve` reads `STRATA_NODE_ID` (default 1), `STRATA_CLIENT_ADDR` (default 127.0.0.1:7101), `STRATA_DATA_DIR` (default ./data/node-1), `STRATA_FSYNC` (always or never, default always), and for cluster mode `STRATA_PEERS`, `STRATA_PEER_ADDR` and `STRATA_GROUP_COMMIT` (on or off, default on); without `STRATA_PEERS` it runs the single-node log. See `.env.example`.
 
