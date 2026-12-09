@@ -1,6 +1,7 @@
 mod support;
 
 use std::collections::BTreeMap;
+use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -58,9 +59,23 @@ async fn start(slot: &Slot, peers: &[Member], catch_up_entries: u64) -> ClusterN
         },
         group_commit: true,
     };
-    let client = TcpListener::bind(slot.client).await.unwrap();
-    let peer = TcpListener::bind(slot.peer).await.unwrap();
+    let client = bind(slot.client).await;
+    let peer = bind(slot.peer).await;
     ClusterNode::start(config, client, peer, None).unwrap()
+}
+
+async fn bind(addr: SocketAddr) -> TcpListener {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match TcpListener::bind(addr).await {
+            Ok(listener) => return listener,
+            // A short-lived client connection can hold a released test port as its source port.
+            Err(err) if err.kind() == io::ErrorKind::AddrInUse && Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(err) => panic!("bind {addr}: {err}"),
+        }
+    }
 }
 
 async fn eventually(what: &str, mut check: impl AsyncFnMut() -> bool) {
