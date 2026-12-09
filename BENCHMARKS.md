@@ -1,6 +1,6 @@
 # Benchmarks
 
-M1–M6 host benchmarks are macOS development checks on an Apple M2 MacBook Air; they stay in their own labeled sections and are not comparable to Linux results. Simulator runs use virtual time and are machine-independent. M7 holds the Linux cloud benchmarks against etcd and Redpanda on identical AWS hardware. Each row is copied from the JSON file named in it, which holds the command, git SHA, environment, settings and raw measurements.
+M1–M6 host benchmarks are macOS development checks on an Apple M2 MacBook Air; they stay in their own labeled sections and are not comparable to Linux results. Simulator runs use virtual time and are machine-independent. M7 and M8 hold the Linux cloud benchmarks against etcd and Redpanda on identical AWS hardware. Each row is copied from the JSON file named in it, which holds the command, git SHA, environment, settings and raw measurements.
 
 ## M1: single-node append (`Log<FsDisk>`)
 
@@ -12,8 +12,8 @@ M1–M6 host benchmarks are macOS development checks on an Apple M2 MacBook Air;
 Commands:
 
 ```sh
-cargo run -p strata-log --release --example append_bench -- --records 2000 --value-bytes 1024 --fsync always --hardware "Apple M2 MacBook Air (dev check)" --out results/m1/append-always-mac.json
-cargo run -p strata-log --release --example append_bench -- --records 100000 --value-bytes 1024 --fsync never --hardware "Apple M2 MacBook Air (dev check)" --out results/m1/append-never-mac.json
+cargo run -p strata-raftlog-log --release --example append_bench -- --records 2000 --value-bytes 1024 --fsync always --hardware "Apple M2 MacBook Air (dev check)" --out results/m1/append-always-mac.json
+cargo run -p strata-raftlog-log --release --example append_bench -- --records 100000 --value-bytes 1024 --fsync never --hardware "Apple M2 MacBook Air (dev check)" --out results/m1/append-never-mac.json
 ```
 
 One client, one appender thread, no batching. `fsync always` on macOS issues `F_FULLFSYNC` per append. `fsync never` is not durable and exists only to show the cost of the write path without syncs.
@@ -29,7 +29,7 @@ These are virtual-time results. Each run is fully determined by its seed, so the
 Command:
 
 ```sh
-cargo run -p strata-sim --release --example run_seeds -- --from 0 --count 10000 --millis 5000 --out results/m2/seeds-0-9999.json
+cargo run -p strata-raftlog-sim --release --example run_seeds -- --from 0 --count 10000 --millis 5000 --out results/m2/seeds-0-9999.json
 ```
 
 Faults in this run are message delay only (1-30 ms per message). Drops, partitions, crashes and disk faults arrive in M3.
@@ -47,9 +47,9 @@ These are virtual-time results: each run is fully determined by its seed and pro
 Commands:
 
 ```sh
-cargo run -p strata-sim --release --example run_seeds -- --profile delay --from 0 --count 10000 --millis 5000 --out results/m3/delay-0-9999.json
-cargo run -p strata-sim --release --example run_seeds -- --profile faults --from 0 --count 10000 --millis 10000 --out results/m3/faults-0-9999.json
-cargo run -p strata-sim --release --example run_seeds -- --profile fsync-lies --from 0 --count 1000 --millis 10000 --out results/m3/fsync-lies-0-999.json
+cargo run -p strata-raftlog-sim --release --example run_seeds -- --profile delay --from 0 --count 10000 --millis 5000 --out results/m3/delay-0-9999.json
+cargo run -p strata-raftlog-sim --release --example run_seeds -- --profile faults --from 0 --count 10000 --millis 10000 --out results/m3/faults-0-9999.json
+cargo run -p strata-raftlog-sim --release --example run_seeds -- --profile fsync-lies --from 0 --count 1000 --millis 10000 --out results/m3/fsync-lies-0-999.json
 ```
 
 - The `delay` profile reproduces the M2 run: 0 violations, and first leader at min 152, median 207, p99 424, max 685 virtual ms. Its 75 indeterminate ops were issued before the first leader existed and timed out.
@@ -69,8 +69,8 @@ Each run is fully determined by its seed and profile. These numbers do not match
 Failed ops were rejected by every node they reached (not-leader answers), never entered a log, and are left out of the history.
 
 ```sh
-cargo run -p strata-sim --release --example run_seeds -- --profile faults --from 0 --count 10000 --millis 10000 --out results/m4/faults-0-9999.json
-cargo run -p strata-sim --release --example run_seeds -- --profile membership --from 0 --count 10000 --millis 10000 --out results/m4/membership-0-9999.json
+cargo run -p strata-raftlog-sim --release --example run_seeds -- --profile faults --from 0 --count 10000 --millis 10000 --out results/m4/faults-0-9999.json
+cargo run -p strata-raftlog-sim --release --example run_seeds -- --profile membership --from 0 --count 10000 --millis 10000 --out results/m4/membership-0-9999.json
 ```
 
 ### Real sockets: Mac development check, not comparable to Linux results
@@ -82,7 +82,7 @@ Three `strata serve` processes on 127.0.0.1 (ports 7101-7103 and 7111-7113) on a
 | 20 | ok | 0 | 0 | 5,391 / 149 | 182.4 / 236.5 / 282.7 / 384.5 | [results/m4/real-cluster-mac.json](results/m4/real-cluster-mac.json) |
 
 ```sh
-cargo run -p strata-server --release --example real_cluster -- --kills 20 --out results/m4/real-cluster-mac.json
+cargo run -p strata-raftlog-server --release --example real_cluster -- --kills 20 --out results/m4/real-cluster-mac.json
 ```
 
 The recovery goal was a median under 1,000 ms; this run's median is 236.5 ms. With the 150-300 ms election timeout, most of the recovery time is the wait for followers to notice the leader is gone.
@@ -102,9 +102,9 @@ Each run is fully determined by its seed and profile. The `topics` profile adds 
 In the `topics` run, 2,013,797 records were acknowledged, 1,152,513 were fetched, 200,927 offset commits were accepted and 142,284 rejected (stale generation or not the owner), compaction ran 911,581 times, and groups moved through 324,897 generations.
 
 ```sh
-cargo run -p strata-sim --release --example run_seeds -- --profile faults --from 0 --count 10000 --millis 10000 --out results/m5/faults-0-9999.json
-cargo run -p strata-sim --release --example run_seeds -- --profile membership --from 0 --count 10000 --millis 10000 --out results/m5/membership-0-9999.json
-cargo run -p strata-sim --release --example run_seeds -- --profile topics --from 0 --count 10000 --millis 10000 --out results/m5/topics-0-9999.json
+cargo run -p strata-raftlog-sim --release --example run_seeds -- --profile faults --from 0 --count 10000 --millis 10000 --out results/m5/faults-0-9999.json
+cargo run -p strata-raftlog-sim --release --example run_seeds -- --profile membership --from 0 --count 10000 --millis 10000 --out results/m5/membership-0-9999.json
+cargo run -p strata-raftlog-sim --release --example run_seeds -- --profile topics --from 0 --count 10000 --millis 10000 --out results/m5/topics-0-9999.json
 ```
 
 The first measured run of all three profiles, on commit b7b6e3b, found a real bug: `membership` seed 8622 ended with no leader (1 violation in 10,000; `faults` and `topics` had 0). It is fixed ([seed 8622](seeds/m5/8622.md)), and the table above is the re-run after the fix. The first run's JSON is kept in [results/m5/pre-fix/](results/m5/pre-fix/); it was moved there after the run, so its recorded `--out` path names `results/m5/`.
@@ -117,8 +117,8 @@ The first measured run of all three profiles, on commit b7b6e3b, found a real bu
 | `injected-commit-stale-generation` | topics | 0-499 | 22 (4.4%), all as `offset-regression`, first at seed 16 | [results/m5/injected-generation-topics-0-499.json](results/m5/injected-generation-topics-0-499.json) |
 
 ```sh
-cargo run -p strata-sim --release --features strata-raft/injected-read-without-quorum --example run_seeds -- --profile faults --from 0 --count 500 --millis 10000 --out results/m5/injected-read-faults-0-499.json
-cargo run -p strata-sim --release --features strata-broker/injected-commit-stale-generation --example run_seeds -- --profile topics --from 0 --count 500 --millis 10000 --out results/m5/injected-generation-topics-0-499.json
+cargo run -p strata-raftlog-sim --release --features strata-raft/injected-read-without-quorum --example run_seeds -- --profile faults --from 0 --count 500 --millis 10000 --out results/m5/injected-read-faults-0-499.json
+cargo run -p strata-raftlog-sim --release --features strata-broker/injected-commit-stale-generation --example run_seeds -- --profile topics --from 0 --count 500 --millis 10000 --out results/m5/injected-generation-topics-0-499.json
 ```
 
 The read rate rose because two in three partitions now isolate the current leader and clients issue seven gets in eight while a partition is active. The target was at least 10%.
@@ -133,8 +133,8 @@ Three `strata serve` processes on 127.0.0.1 (ports 7101-7103 and 7111-7113) on a
 | off | 4,412 | 147.1 | 216.53 | 274.96 | 440.43 | [results/m5/produce-gc-off-mac.json](results/m5/produce-gc-off-mac.json) |
 
 ```sh
-cargo run -p strata-server --release --example produce_bench -- --group-commit on --out results/m5/produce-gc-on-mac.json
-cargo run -p strata-server --release --example produce_bench -- --group-commit off --out results/m5/produce-gc-off-mac.json
+cargo run -p strata-raftlog-server --release --example produce_bench -- --group-commit on --out results/m5/produce-gc-on-mac.json
+cargo run -p strata-raftlog-server --release --example produce_bench -- --group-commit off --out results/m5/produce-gc-off-mac.json
 ```
 
 The target was at least 5x the writes/s of group commit off; this run gives 8.2x (1,204.8 / 147.1). Each setting was run once. With it off, the leader syncs and replicates one proposal per step, so 32 producers queue behind one fsync at a time.
@@ -152,7 +152,7 @@ Re-run of the M4 real-socket leader-kill check and the M3 `fsync-lies` profile o
 | 20 | ok | 0 | 0 | true | 5,496 / 161 | 175.3 / 215.7 / 511.8 / 769.8 | [results/m6/real-cluster-mac.json](results/m6/real-cluster-mac.json) |
 
 ```sh
-cargo run -p strata-server --release --example real_cluster -- --kills 20 --out results/m6/real-cluster-mac.json
+cargo run -p strata-raftlog-server --release --example real_cluster -- --kills 20 --out results/m6/real-cluster-mac.json
 ```
 
 #### `fsync-lies` on M5 code (virtual time)
@@ -162,7 +162,7 @@ cargo run -p strata-server --release --example real_cluster -- --kills 20 --out 
 | fsync-lies | 0-999 | 10000 | 1,000 | 21 (expected under a lying disk) | 979 / 0 / 0 | 3,471 | 3,151 | 441,959 / 43,967 | 464,315 / 7,455 / 139,832 | [results/m6/fsync-lies-0-999.json](results/m6/fsync-lies-0-999.json) |
 
 ```sh
-cargo run -p strata-sim --release --example run_seeds -- --profile fsync-lies --from 0 --count 1000 --millis 10000 --out results/m6/fsync-lies-0-999.json
+cargo run -p strata-raftlog-sim --release --example run_seeds -- --profile fsync-lies --from 0 --count 1000 --millis 10000 --out results/m6/fsync-lies-0-999.json
 ```
 
 Compared to M3's 14 violations (6 `recovery`, 6 `liveness`, 2 `state-machine-safety`), M5's 21 violations (2.1%) are 13 `liveness` (7 voters applied 0 entries, 6 lagged behind the leader), 5 `state-machine-safety`, 3 `committed-entry-stability` (new kind vs M3: 2 runs where a node lost committed entries in seeds 234 and 764, and 1 run where a node changed the committed entry at index 51 in seed 201), and 0 `recovery`. `recovery` dropped to 0 because M5's torn-tail recovery truncates a partial frame followed by zeros instead of failing open as corrupt, letting more lying-disk schedules reach `liveness`, `state-machine-safety` or `committed-entry-stability` (where a lost vote or lost synced entries let another leader commit a conflicting term at an already-committed index or truncate below `commit`). All 21 are expected under a lying disk and are not counted as bugs.
@@ -197,7 +197,7 @@ scripts/chaos.sh all --out results/m6/chaos-kind-mac.json
 
 The first measured chaos run, on commit `3a3e2cb`, found a real bug in `strata-server`'s `TcpNetwork`: under `network-delay` (100 ms egress delay, 200 ms RTT), only 452 ops completed with 109 failed writes and recovery stalls of 57,851.2–299,033.0 ms because an unbounded per-peer channel drained RPCs serially slower than the 50 ms heartbeat rate and used a 200 ms connect timeout ([details](seeds/m6/chaos-network-delay-serial-peer-send.md); pre-fix JSON kept in [results/m6/pre-fix/chaos-kind-mac.json](results/m6/pre-fix/chaos-kind-mac.json)). After commit `ae43b1a`, `network-delay` completed 4,237 ops with 0 failed writes and 201.3 ms median recovery.
 
-## M7: Linux benchmarks vs etcd and Redpanda, TLA+ spec, million-seed run
+## M7 and M8: Linux benchmarks, TLA+ spec and million-seed run
 
 ### Linux cloud benchmarks (AWS `i4i.xlarge`, `us-east-2`)
 
@@ -226,14 +226,14 @@ Four `i4i.xlarge` instances (3 servers + 1 client; Intel Xeon 8375C, 4 vCPU, 32 
 
 | workload | clients / rate | system | records in 60 s | rec/s | p50 (ms) | p99 (ms) | p999 (ms) | errors (`errors_by_kind`) | JSON |
 |----------|---------------:|--------|----------------:|------:|---------:|---------:|----------:|---------------------------|------|
-| `log-produce` | 1 | Strata | 69,049 | 1,150.8 | 0.74 | 0.92 | 15.92 | 854 (`strata:NotLeader`: 854) | [results/m7/pre-m8/strata-log-produce-c1.json](results/m7/pre-m8/strata-log-produce-c1.json) |
-| `log-produce` | 1 | Redpanda `v26.3.1` | 145,387 | 2,423.1 | 0.28 | 2.67 | 3.33 | 0 | [results/m7/pre-m8/redpanda-log-produce-c1.json](results/m7/pre-m8/redpanda-log-produce-c1.json) |
-| `log-produce` | 16 | Strata | 3,584 | 59.7 | 268.29 | 280.32 | 283.39 | 0 | [results/m7/pre-m8/strata-log-produce-c16.json](results/m7/pre-m8/strata-log-produce-c16.json) |
-| `log-produce` | 16 | Redpanda `v26.3.1` | 1,106,081 | 18,434.7 | 0.84 | 1.26 | 3.38 | 0 | [results/m7/pre-m8/redpanda-log-produce-c16.json](results/m7/pre-m8/redpanda-log-produce-c16.json) |
-| `log-produce` | 64 | Strata | 27,648 | 460.8 | 149.38 | 203.39 | 208.51 | 0 | [results/m7/pre-m8/strata-log-produce-c64.json](results/m7/pre-m8/strata-log-produce-c64.json) |
-| `log-produce` | 64 | Redpanda `v26.3.1` | 3,007,781 | 50,129.7 | 1.22 | 3.18 | 3.99 | 0 | [results/m7/pre-m8/redpanda-log-produce-c64.json](results/m7/pre-m8/redpanda-log-produce-c64.json) |
-| `log-consume` | 1,000/s | Strata | 22,898 | 381.6 | 165.50 | 374.53 | 381.69 | 0 prod / 0 cons | [results/m7/pre-m8/strata-log-consume.json](results/m7/pre-m8/strata-log-consume.json) |
-| `log-consume` | 1,000/s | Redpanda `v26.3.1` | 48,655 | 810.9 | 1.50 | 131.46 | 358.65 | 3,424 prod (`produce:kafka:connect_error`: 3,424) / 0 cons | [results/m7/pre-m8/redpanda-log-consume.json](results/m7/pre-m8/redpanda-log-consume.json) |
+| `log-produce` | 1 | Strata | 77,867 | 1,297.8 | 0.75 | 1.07 | 2.60 | 0 | [results/m7/strata-log-produce-c1.json](results/m7/strata-log-produce-c1.json) |
+| `log-produce` | 1 | Redpanda `v26.3.1` | 168,932 | 2,815.5 | 0.30 | 0.62 | 3.14 | 0 | [results/m7/redpanda-log-produce-c1.json](results/m7/redpanda-log-produce-c1.json) |
+| `log-produce` | 16 | Strata | 657,220 | 10,953.7 | 1.43 | 2.77 | 3.61 | 0 | [results/m7/strata-log-produce-c16.json](results/m7/strata-log-produce-c16.json) |
+| `log-produce` | 16 | Redpanda `v26.3.1` | 1,064,499 | 17,741.7 | 0.87 | 2.56 | 3.48 | 0 | [results/m7/redpanda-log-produce-c16.json](results/m7/redpanda-log-produce-c16.json) |
+| `log-produce` | 64 | Strata | 1,532,129 | 25,535.5 | 2.39 | 4.33 | 11.05 | 0 | [results/m7/strata-log-produce-c64.json](results/m7/strata-log-produce-c64.json) |
+| `log-produce` | 64 | Redpanda `v26.3.1` | 2,794,339 | 46,572.3 | 1.29 | 3.32 | 6.58 | 0 | [results/m7/redpanda-log-produce-c64.json](results/m7/redpanda-log-produce-c64.json) |
+| `log-consume` | 1,000/s | Strata | 60,000 | 1,000.0 | 2.53 | 4.26 | 11.59 | 0 prod / 0 cons | [results/m7/strata-log-consume.json](results/m7/strata-log-consume.json) |
+| `log-consume` | 1,000/s | Redpanda `v26.3.1` | 59,999 | 1,000.0 | 0.37 | 2.66 | 3.40 | 0 prod / 0 cons | [results/m7/redpanda-log-consume.json](results/m7/redpanda-log-consume.json) |
 
 #### Leader-kill recovery (`recovery`, 20 SIGKILLs under 16-client `kv-write` load, 256 B values)
 
@@ -247,12 +247,14 @@ Commands:
 ```sh
 scripts/m7-cost.sh
 STRATA_M7_MAX_USD=5 scripts/m7-cloud.sh
+STRATA_M7_RESUME=1 STRATA_M7_MAX_USD=2.90 scripts/m7-cloud.sh
 ```
 
-Every workload ran on commit `1506fb7` against a freshly wiped `/data/<system>` directory; each JSON file's `command` field records the exact `strata-bench` invocation. Findings (losses stated plainly):
+The KV and recovery rows ran on `1506fb7`. The log rows ran on `0fe5413`. Each workload used freshly wiped data directories. The result JSONs record the exact commands and revisions. The previous log rows are archived under [pre-m8](results/m7/pre-m8). [Rerun cost and teardown evidence](results/m8/log-rerun-cost-and-destroy.json)
 
 - **KV (Strata vs etcd)**: After fixing missing `TCP_NODELAY` on accepted sockets (`d34dfba`), Strata's 16-client `kv-read` rose from 382.1 to 14,355.6 ops/s (p50 42.02 ms → 1.11 ms, p99 42.21 ms → 1.57 ms), and `kv-write` p99 dropped from ~42 ms to 7.97 ms (c=16) and 12.43 ms (c=64), with 0 errors across all KV runs. Strata still loses to etcd at every concurrency level: 1,274.8 vs 1,802.0 (c=1), 10,589.9 vs 14,385.8 (c=16), and 20,746.4 vs 31,626.5 writes/s (c=64); 14,355.6 vs 19,566.9 (c=16) and 20,149.3 vs 56,596.8 linearizable reads/s (c=64).
-- **Log (Strata vs Redpanda)**: Strata loses to Redpanda on every log workload. Redpanda delivers 2,423.1 / 18,434.7 / 50,129.7 rec/s at 1 / 16 / 64 producers with 0 errors and 1.26–3.18 ms p99, vs Strata's 1,150.8 / 59.7 / 460.8 rec/s. In Strata's `log-produce` c=1 run, all 854 errors were `strata:NotLeader` during transient leader changes under snapshot load (0 rejected or lost writes). In Strata's `log-produce` c=16 (59.7 rec/s, p50 268.29 ms, 0 errors), c=64 (460.8 rec/s, p50 149.38 ms, 0 errors), and `log-consume` (381.6 rec/s, p50 165.50 ms, 0 errors), a lagging follower crossed a 1,000-entry snapshot boundary after partition logs grew past Strata's documented 4 MiB unchunked `InstallSnapshot` limit, causing the leader to synchronously re-read partition logs via `Machine::ship` on the single `NodeLoop` thread while Redpanda spreads 3 Raft groups across 3 Seastar brokers. On Redpanda `log-consume` (810.9 rec/s, p50 1.50 ms, p99 131.46 ms), all 3,424 produce errors were `produce:kafka:connect_error` (0 consume errors) because `run_log_consume` clones `KafkaDriver` per spawned send, opening a fresh TCP socket per request at 1,000/s.
+- **Log (Strata vs Redpanda)**. Redpanda led in throughput at all three producer counts. Strata produced 1,297.8 / 10,953.7 / 25,535.5 rec/s at 1 / 16 / 64 clients. Redpanda produced 2,815.5 / 17,741.7 / 46,572.3 rec/s. Strata c16 rose from 59.7 to 10,953.7 rec/s and p50 fell from 268.29 to 1.43 ms. Both consumed about 1,000 rec/s. Strata consumed 60,000 records and Redpanda consumed 59,999. Consume p99 was 4.26 ms for Strata and 2.66 ms for Redpanda. All log rows reported zero errors. Strata's leader and term held across all four runs (3 / 4 / 4 / 5 for c1 / c16 / c64 / consume).
+- The previous Redpanda consume run recorded 3,424 `produce:kafka:connect_error` errors. The rerun reused a producer connection per worker and recorded zero produce errors. [Previous consume JSON](results/m7/pre-m8/redpanda-log-consume.json) · [Rerun consume JSON](results/m7/redpanda-log-consume.json)
 - **Recovery (Strata vs etcd)**: With the concurrent 200 ms per-endpoint probe (`0234921`), Strata's median recovery is 230.6 ms (182.9–321.7 ms; default election timeout 150–300 ms) and etcd's median recovery is 1,466.1 ms (1,056.4–1,881.6 ms; default election timeout 1,000 ms). Background errors during the 20 kills were `grpc:Unavailable` (2,481) and `strata:NotLeader` (2,236) on Strata, and `grpc:Unknown` (31) and `timeout` (21) on etcd.
 
 #### Before the fix
@@ -311,7 +313,7 @@ scripts/tlc.sh
 In the 300,000 `topics` runs, 60,327,821 records were produced, 34,513,067 fetched, 6,021,456 offset commits accepted, 4,262,160 rejected, compaction ran 27,367,783 times, and groups moved through 9,704,597 generations. The 10 `topics` checker `unknown` seeds (`102359`, `137936`, `148947`, `162912`, `184686`, `226623`, `234516`, `257024`, `267417`, `350371`) each had 17–23 indeterminate rejected `CommitOffset` entries on one partition offset key that exhausted `strata-check`'s default 10,000,000-step DFS budget; all 10 were investigated and confirmed linearizable (0 bugs found).
 
 ```sh
-cargo run -p strata-sim --release --example run_seeds -- --profile faults --from 100000 --count 100000 --millis 10000 --out results/m7/seeds-faults-100000-199999.json
+cargo run -p strata-raftlog-sim --release --example run_seeds -- --profile faults --from 100000 --count 100000 --millis 10000 --out results/m7/seeds-faults-100000-199999.json
 ```
 
 ### Simulated power-loss durability (`N = 10,000`, virtual time)
@@ -323,5 +325,5 @@ Dedicated run with `torn_writes=true` and `fsync_lies=false`: each seed exercise
 | 0-9999 | 10,000 | 67,735 (10,000) | 1,721,340 | 0 | 0 | 0 | [results/m7/power-loss-0-9999.json](results/m7/power-loss-0-9999.json) |
 
 ```sh
-cargo run -p strata-sim --release --example power_loss -- --from 0 --count 10000 --out results/m7/power-loss-0-9999.json
+cargo run -p strata-raftlog-sim --release --example power_loss -- --from 0 --count 10000 --out results/m7/power-loss-0-9999.json
 ```

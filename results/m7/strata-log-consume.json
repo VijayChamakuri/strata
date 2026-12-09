@@ -1,0 +1,125 @@
+{
+  "arch": "x86_64",
+  "clients": 16,
+  "command": [
+    "strata-bench",
+    "--system",
+    "strata",
+    "--endpoints",
+    "10.70.1.9:7101,10.70.1.56:7101,10.70.1.48:7101",
+    "--system-version",
+    "0fe54139a9b85e5dccc79ef4d142d16e7bd43958",
+    "--fsync-setting",
+    "always (group_commit=on)",
+    "--settings",
+    "{\"fsync\":\"always\",\"group_commit\":\"on\",\"metrics\":\"off\",\"tracing\":\"off\",\"nodes\":3}",
+    "--instance-type",
+    "i4i.xlarge",
+    "--region",
+    "us-east-2",
+    "--disk",
+    "1x937GB local NVMe ext4 (noatime)",
+    "--warmup-s",
+    "10",
+    "--measure-s",
+    "60",
+    "--workload",
+    "log-consume",
+    "--topic",
+    "cons",
+    "--partitions",
+    "3",
+    "--rate",
+    "1000",
+    "--value-bytes",
+    "1024",
+    "--out",
+    "/data/results/strata-log-consume.json"
+  ],
+  "cpu": "Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz",
+  "disk": "1x937GB local NVMe ext4 (noatime)",
+  "endpoints": [
+    "10.70.1.9:7101",
+    "10.70.1.56:7101",
+    "10.70.1.48:7101"
+  ],
+  "fsync_setting": "always (group_commit=on)",
+  "git_dirty": false,
+  "git_sha": "0fe54139a9b85e5dccc79ef4d142d16e7bd43958",
+  "instance_type": "i4i.xlarge",
+  "kernel": "7.0.0-1021-aws",
+  "measure_s": 60,
+  "os": "linux",
+  "partitions": 3,
+  "region": "us-east-2",
+  "result": {
+    "consume_errors": 0,
+    "consumed": 60000,
+    "errors_by_kind": {},
+    "latency_ms": {
+      "max": 26.607,
+      "min": 0.772,
+      "p50": 2.533,
+      "p99": 4.259,
+      "p999": 11.591
+    },
+    "produce_errors": 0,
+    "produced": 60000,
+    "raft_nodes": {
+      "end": [
+        {
+          "endpoint": "10.70.1.9:7101",
+          "leader": true,
+          "snapshots_installed": 0,
+          "term": 5
+        },
+        {
+          "endpoint": "10.70.1.56:7101",
+          "leader": false,
+          "snapshots_installed": 0,
+          "term": 5
+        },
+        {
+          "endpoint": "10.70.1.48:7101",
+          "leader": false,
+          "snapshots_installed": 0,
+          "term": 5
+        }
+      ],
+      "start": [
+        {
+          "endpoint": "10.70.1.9:7101",
+          "leader": true,
+          "snapshots_installed": 0,
+          "term": 5
+        },
+        {
+          "endpoint": "10.70.1.56:7101",
+          "leader": false,
+          "snapshots_installed": 0,
+          "term": 5
+        },
+        {
+          "endpoint": "10.70.1.48:7101",
+          "leader": false,
+          "snapshots_installed": 0,
+          "term": 5
+        }
+      ]
+    },
+    "records_per_s": 1000.0,
+    "target_rate_per_s": 1000
+  },
+  "settings": {
+    "fsync": "always",
+    "group_commit": "on",
+    "metrics": "off",
+    "nodes": 3,
+    "tracing": "off"
+  },
+  "system": "strata",
+  "system_version": "0fe54139a9b85e5dccc79ef4d142d16e7bd43958",
+  "value_bytes": 1024,
+  "warmup_s": 10,
+  "workload": "log-consume"
+}

@@ -68,6 +68,7 @@ rows = [
 ]
 month = sum(rate * n for _, rate, _, n, _ in rows)
 lifetime = sum(rate * n for _, rate, _, _, n in rows)
+test_allowance = (month - ce * 31) / 744 + ce * 60
 
 if mode == "report":
     print(f"Strata public cluster gross estimate (us-east-2, profile={profile})")
@@ -77,11 +78,13 @@ if mode == "report":
         print(f"{name:43} ${rate:f}/{unit:15} ${rate * monthly:>11.4f} ${rate * total:>8.4f}")
     print(f"Projected gross for a 31-day month: ${month:.2f}")
     print(f"Projected gross for 60 days: ${lifetime:.2f}")
+    print(f"Teardown test allowance (two 30-minute windows): ${test_allowance:.2f}")
+    print(f"60 days plus teardown test allowance: ${lifetime + test_allowance:.2f}")
     print("The account's $20 monthly spend limit counts gross charges before credits.")
     print("The projected gross must stay below $20 per month and below $40 for 60 days.")
 
-if month >= 20 or lifetime >= 40:
+if month + test_allowance >= 20 or lifetime + test_allowance >= 40:
     raise SystemExit("projection exceeds the deployment limit")
 if mode == "--hourly":
-    print(f"{month / 744:.9f}")
+    print(f"{max(month / 744, lifetime / 1440):.9f}")
 PY

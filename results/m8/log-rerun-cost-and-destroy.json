@@ -1,0 +1,53 @@
+{
+  "label": "M8 AWS Linux log rerun cost and destroy proof",
+  "collected_at_utc": "2026-12-09T17:19:54.086791+00:00",
+  "benchmark_git_sha": "0fe54139a9b85e5dccc79ef4d142d16e7bd43958",
+  "region": "us-east-2",
+  "instance_type": "i4i.xlarge",
+  "instances": 4,
+  "authorized_total_cap_usd": "3.00",
+  "attempts": [
+    {
+      "outcome": "client_package_setup_failed",
+      "configured_cap_usd": "3.00",
+      "wall_seconds": 121,
+      "script_estimated_compute_and_disk_usd": "0.05",
+      "public_ipv4_unit_usd_per_hour": "0.005",
+      "estimated_compute_disk_and_public_ipv4_usd": "0.0471",
+      "terraform_resources_destroyed": 12
+    },
+    {
+      "outcome": "all_eight_rows_completed",
+      "configured_cap_usd": "2.90",
+      "wall_seconds": 966,
+      "script_estimated_compute_and_disk_usd": "0.37",
+      "public_ipv4_unit_usd_per_hour": "0.005",
+      "estimated_compute_disk_and_public_ipv4_usd": "0.3759",
+      "terraform_resources_destroyed": 12
+    }
+  ],
+  "estimated_total_compute_disk_and_public_ipv4_usd": "0.42",
+  "estimate_basis": "Live AWS price catalog rates multiplied by total script wall time for each attempt. Transfer and billing queries are excluded from this infrastructure estimate.",
+  "cost_explorer_tagged_query": [
+    {
+      "period": {
+        "Start": "2026-12-09",
+        "End": "2026-12-10"
+      },
+      "estimated": true,
+      "cost": {
+        "Amount": "0",
+        "Unit": "USD"
+      }
+    }
+  ],
+  "final_attributed_cost_available": false,
+  "destroy_proof": {
+    "commands": [
+      "terraform -chdir=deploy/aws state list",
+      "aws ec2 describe-instances --profile conductor --region us-east-2 --filters 'Name=tag:project,Values=strata-m7' 'Name=instance-state-name,Values=pending,running,stopping,stopped'"
+    ],
+    "terraform_state_list": [],
+    "ec2_active_instance_ids": []
+  }
+}
