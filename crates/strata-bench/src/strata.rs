@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use serde_json::{Value, json};
 use strata_proto::v1::broker_client::BrokerClient;
 use strata_proto::v1::cluster_client::ClusterClient;
 use strata_proto::v1::{CreateTopic, Fetch, GetRequest, Produce, PutRequest, StatusRequest};
@@ -40,6 +41,25 @@ impl StrataDriver {
             channels: Arc::new(channels),
             leader: Arc::new(AtomicUsize::new(0)),
         })
+    }
+
+    pub async fn raft_status(&self) -> Value {
+        let mut nodes = Vec::new();
+        for (endpoint, channel) in self.endpoints.iter().zip(self.channels.iter()) {
+            let mut client = ClusterClient::new(channel.clone());
+            let status = client
+                .status(StatusRequest {})
+                .await
+                .ok()
+                .map(|r| r.into_inner());
+            nodes.push(json!({
+                "endpoint": endpoint,
+                "term": status.as_ref().map(|s| s.term),
+                "leader": status.as_ref().map(|s| s.leader),
+                "snapshots_installed": status.map(|s| s.snapshots_installed),
+            }));
+        }
+        Value::Array(nodes)
     }
 
     fn update_leader(&self, current: usize, hint: u64) -> usize {

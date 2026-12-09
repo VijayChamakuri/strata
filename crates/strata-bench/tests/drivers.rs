@@ -181,6 +181,11 @@ async fn strata_driver_runs_all_workloads_against_real_cluster() {
     .unwrap();
     assert!(prod_res.ops > 0);
     assert_eq!(prod_res.errors, 0);
+    let status = driver.raft_status().await;
+    let raft = status.as_array().unwrap();
+    assert_eq!(raft.len(), 3);
+    assert!(raft.iter().all(|n| n["term"].as_u64() >= Some(1)));
+    assert_eq!(raft.iter().filter(|n| n["leader"] == true).count(), 1);
 
     let cons_res = run_log_consume(
         driver.clone(),
