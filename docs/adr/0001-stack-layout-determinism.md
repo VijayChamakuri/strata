@@ -21,7 +21,7 @@ Raft is a synchronous, event-driven state machine in `strata-raft` (ADR 0004): m
 
 ## Ports
 
-All bound to 127.0.0.1, never default ports.
+Local services bind to loopback. Kubernetes and cloud nodes bind their cluster ports to the private network. The public demonstration exposes only its read-only status page.
 
 | Use | Ports |
 |-----|-------|
@@ -30,6 +30,7 @@ All bound to 127.0.0.1, never default ports.
 | Metrics | 9201-9203 |
 | Prometheus | 9093 |
 | Grafana | 3500 |
+| Public HTTP status | 80 |
 
 Compose project `strata`; kind cluster `strata-dev`.
 

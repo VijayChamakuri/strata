@@ -62,3 +62,8 @@ jobs:
       - run: terraform -chdir=deploy/aws fmt -check
       - run: terraform -chdir=deploy/aws init -backend=false -input=false
       - run: terraform -chdir=deploy/aws validate
+      - run: terraform -chdir=deploy/aws-public fmt -check
+      - run: terraform -chdir=deploy/aws-public init -backend=false -input=false
+      - run: terraform -chdir=deploy/aws-public validate
+      - run: terraform -chdir=deploy/aws-public test
+      - run: python3 -m unittest discover -s deploy/aws-public -p test_public.py
