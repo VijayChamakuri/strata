@@ -59,6 +59,8 @@ TF_APPLIED=0
 CLEANED=0
 WATCHDOG_PID=""
 SELF_PID=$$
+C_PUB=""
+START_EPOCH=$(date +%s)
 
 cleanup() {
   if [ "$CLEANED" -eq 1 ]; then
@@ -70,6 +72,10 @@ cleanup() {
     kill "$WATCHDOG_PID" 2>/dev/null || true
     wait "$WATCHDOG_PID" 2>/dev/null || true
   fi
+  if [ -n "$C_PUB" ] && [ -f "${TMPDIR_M7}/id_ed25519" ]; then
+    mkdir -p "${ROOT}/results/m7"
+    scp "${SSH_OPTS[@]}" "ubuntu@${C_PUB}:/data/results/*.json" "${ROOT}/results/m7/" 2>/dev/null || true
+  fi
   if [ "$TF_APPLIED" -eq 1 ]; then
     echo "Destroying AWS resources in deploy/aws..."
     if ! terraform -chdir="${ROOT}/deploy/aws" destroy -input=false -auto-approve; then
@@ -77,6 +83,15 @@ cleanup() {
       terraform -chdir="${ROOT}/deploy/aws" destroy -input=false -auto-approve || true
     fi
   fi
+  END_EPOCH=$(date +%s)
+  ELAPSED_S=$((END_EPOCH - START_EPOCH))
+  python3 - "$ELAPSED_S" "$HOURLY_USD" <<'PY' || true
+import sys
+secs = int(sys.argv[1])
+hourly = float(sys.argv[2])
+est = (secs / 3600.0) * hourly
+print(f"Cloud run wall time: {secs}s ({secs/60.0:.1f} min), estimated compute+disk cost: ${est:.2f}")
+PY
   rm -rf "$TMPDIR_M7"
 }
 trap cleanup EXIT INT TERM
@@ -294,7 +309,8 @@ set -euo pipefail
 mkdir -p /tmp/ssh-mux
 for ip in "$1" "$2" "$3"; do
   ssh -fNM -S "/tmp/ssh-mux/${ip}" -i /home/ubuntu/.ssh/m7_key \
-    -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "ubuntu@${ip}"
+    -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    -o ServerAliveInterval=15 "ubuntu@${ip}" >/dev/null 2>&1 </dev/null
 done
 cat >/tmp/m7-kill.sh <<'EOF'
 #!/usr/bin/env bash
@@ -351,7 +367,23 @@ for c in 1 16 64; do
   strata-bench "${COMMON[@]}" --workload log-produce --topic "prod-c${c}" --partitions 3 --clients "$c" --value-bytes 1024 --out "/data/results/strata-log-produce-c${c}.json"
 done
 strata-bench "${COMMON[@]}" --workload log-consume --topic "cons" --partitions 3 --rate "$RATE" --value-bytes 1024 --out "/data/results/strata-log-consume.json"
-strata-bench "${COMMON[@]}" --workload recovery --clients 16 --value-bytes 256 --kills "$KILLS" \
+REMOTE
+
+for h in "$S1_PUB" "$S2_PUB" "$S3_PUB"; do
+  stop_service_pid "$h" strata
+  run_ssh "$h" "rm -rf /data/strata && /usr/local/bin/start-strata.sh"
+done
+sleep 3
+
+run_ssh "$C_PUB" bash -s -- "$STRATA_ENDPOINTS" "$GIT_SHA" "$GIT_DIRTY" "$STRATA_SETTINGS" "$INSTANCE_TYPE" "$AWS_REGION" "$DISK_DESC" "$WARMUP_S" "$MEASURE_S" "$RECOVERY_KILLS" <<'REMOTE'
+set -euo pipefail
+EP="$1"; VER="$2"; DIRTY="$3"; CFG="$4"; ITYPE="$5"; REG="$6"; DISK="$7"; W="$8"; M="$9"; KILLS="${10}"
+export STRATA_GIT_SHA="$VER" STRATA_GIT_DIRTY="$DIRTY"
+strata-bench --system strata --endpoints "$EP" --system-version "$VER" \
+  --fsync-setting "always (group_commit=on)" --settings "$CFG" \
+  --instance-type "$ITYPE" --region "$REG" --disk "$DISK" \
+  --warmup-s "$W" --measure-s "$M" \
+  --workload recovery --clients 16 --value-bytes 256 --kills "$KILLS" \
   --kill-cmd "/tmp/m7-kill.sh strata {endpoint}" \
   --restart-cmd "/tmp/m7-restart.sh strata {endpoint}" \
   --out "/data/results/strata-recovery.json"
@@ -361,6 +393,8 @@ for h in "$S1_PUB" "$S2_PUB" "$S3_PUB"; do
   stop_service_pid "$h" strata
   run_ssh "$h" "rm -rf /data/strata"
 done
+mkdir -p "${ROOT}/results/m7"
+scp "${SSH_OPTS[@]}" "ubuntu@${C_PUB}:/data/results/strata-*.json" "${ROOT}/results/m7/"
 
 echo "=== Phase 2/3: etcd ${ETCD_VERSION} ==="
 setup_etcd_node "$S1_PUB" 1 "$S1_PRIV"
@@ -383,7 +417,23 @@ done
 for c in 16 64; do
   strata-bench "${COMMON[@]}" --workload kv-read --clients "$c" --value-bytes 256 --out "/data/results/etcd-kv-read-c${c}.json"
 done
-strata-bench "${COMMON[@]}" --workload recovery --clients 16 --value-bytes 256 --kills "$KILLS" \
+REMOTE
+
+for h in "$S1_PUB" "$S2_PUB" "$S3_PUB"; do
+  stop_service_pid "$h" etcd
+  run_ssh "$h" "rm -rf /data/etcd && /usr/local/bin/start-etcd.sh"
+done
+sleep 5
+
+run_ssh "$C_PUB" bash -s -- "$ETCD_ENDPOINTS" "$ETCD_VERSION" "$GIT_SHA" "$GIT_DIRTY" "$ETCD_SETTINGS" "$INSTANCE_TYPE" "$AWS_REGION" "$DISK_DESC" "$WARMUP_S" "$MEASURE_S" "$RECOVERY_KILLS" <<'REMOTE'
+set -euo pipefail
+EP="$1"; VER="$2"; SHA="$3"; DIRTY="$4"; CFG="$5"; ITYPE="$6"; REG="$7"; DISK="$8"; W="$9"; M="${10}"; KILLS="${11}"
+export STRATA_GIT_SHA="$SHA" STRATA_GIT_DIRTY="$DIRTY"
+strata-bench --system etcd --endpoints "$EP" --system-version "$VER" \
+  --fsync-setting "default (per-commit)" --settings "$CFG" \
+  --instance-type "$ITYPE" --region "$REG" --disk "$DISK" \
+  --warmup-s "$W" --measure-s "$M" \
+  --workload recovery --clients 16 --value-bytes 256 --kills "$KILLS" \
   --kill-cmd "/tmp/m7-kill.sh etcd {endpoint}" \
   --restart-cmd "/tmp/m7-restart.sh etcd {endpoint}" \
   --out "/data/results/etcd-recovery.json"
@@ -393,6 +443,7 @@ for h in "$S1_PUB" "$S2_PUB" "$S3_PUB"; do
   stop_service_pid "$h" etcd
   run_ssh "$h" "rm -rf /data/etcd"
 done
+scp "${SSH_OPTS[@]}" "ubuntu@${C_PUB}:/data/results/etcd-*.json" "${ROOT}/results/m7/"
 
 echo "=== Phase 3/3: Redpanda ${REDPANDA_VERSION} ==="
 start_redpanda_node() {
@@ -432,8 +483,7 @@ redpanda:
   admin:
     - address: 0.0.0.0
       port: 9644
-  default_topic_replications: 3
-  write_caching_default: false
+  developer_mode: false
 rpk:
   enable_usage_stats: false
   overprovisioned: false
@@ -441,9 +491,11 @@ EOF
 sudo rpk iotune --duration 10s --out /etc/redpanda/io-config.yaml || true
 IO_FLAG=""
 if [ -f /etc/redpanda/io-config.yaml ]; then
+  sudo chmod 644 /etc/redpanda/io-config.yaml
   IO_FLAG="--io-properties-file=/etc/redpanda/io-config.yaml"
 fi
-sudo -u redpanda bash -c "nohup /usr/bin/redpanda --redpanda-cfg /etc/redpanda/redpanda.yaml ${IO_FLAG} --smp 4 --memory 24G --default-log-level=info >/tmp/redpanda.log 2>&1 </dev/null & echo \$! > /tmp/redpanda.pid"
+RP_BIN=$(command -v redpanda || echo /opt/redpanda/libexec/redpanda)
+sudo -u redpanda bash -c "nohup ${RP_BIN} --redpanda-cfg /etc/redpanda/redpanda.yaml ${IO_FLAG} --smp 4 --memory 24G --default-log-level=info >/tmp/redpanda.log 2>&1 </dev/null & echo \$! > /tmp/redpanda.pid"
 REMOTE
 }
 
@@ -451,13 +503,20 @@ start_redpanda_node "$S1_PUB" 1 "$S1_PRIV"
 start_redpanda_node "$S2_PUB" 2 "$S2_PRIV"
 start_redpanda_node "$S3_PUB" 3 "$S3_PRIV"
 
+RP_HEALTHY=0
 for _ in $(seq 1 60); do
-  if run_ssh "$S1_PUB" "rpk cluster health --api-urls ${S1_PRIV}:9644 2>/dev/null | grep -qi 'Healthy.*true'"; then
+  if run_ssh "$S1_PUB" "rpk -X admin.hosts=${S1_PRIV}:9644 cluster health 2>/dev/null | grep -qi 'Healthy.*true'"; then
+    RP_HEALTHY=1
     break
   fi
   sleep 2
 done
-run_ssh "$S1_PUB" "rpk cluster config set write_caching_default false --api-urls ${S1_PRIV}:9644 && rpk cluster config get write_caching_default --api-urls ${S1_PRIV}:9644"
+if [ "$RP_HEALTHY" -ne 1 ]; then
+  echo "error: Redpanda cluster did not become healthy" >&2
+  run_ssh "$S1_PUB" "tail -n 50 /tmp/redpanda.log" || true
+  exit 1
+fi
+run_ssh "$S1_PUB" "rpk -X admin.hosts=${S1_PRIV}:9644 cluster config set write_caching_default false && rpk -X admin.hosts=${S1_PRIV}:9644 cluster config set default_topic_replications 3 && rpk -X admin.hosts=${S1_PRIV}:9644 cluster config get write_caching_default"
 
 RP_SETTINGS='{"acks":"all (-1)","write_caching_default":false,"replication_factor":3,"partitions":3,"compression":"none","nodes":3}'
 run_ssh "$C_PUB" bash -s -- "$RP_ENDPOINTS" "$REDPANDA_VERSION" "$GIT_SHA" "$GIT_DIRTY" "$RP_SETTINGS" "$INSTANCE_TYPE" "$AWS_REGION" "$DISK_DESC" "$WARMUP_S" "$MEASURE_S" "$CONSUME_RATE" <<'REMOTE'
