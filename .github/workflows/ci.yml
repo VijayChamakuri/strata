@@ -45,3 +45,17 @@ jobs:
           echo "9a1b55af2795b25dd288dbef62387db9b5530087ab918d28c6ad067f2e3cb07c  $HOME/.local/bin/kubectl" | sha256sum -c -
           chmod +x "$HOME/.local/bin/kubectl"
       - run: scripts/e2e.sh all
+
+  tla:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - run: scripts/tlc.sh
+
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - run: terraform -chdir=deploy/aws fmt -check
+      - run: terraform -chdir=deploy/aws init -backend=false -input=false
+      - run: terraform -chdir=deploy/aws validate
