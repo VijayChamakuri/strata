@@ -207,41 +207,33 @@ Four `i4i.xlarge` instances (3 servers + 1 client; Intel Xeon 8375C, 4 vCPU, 32 
 - **etcd `v3.7.4`**: default fsync-per-commit, default linearizable reads (`serializable=false`).
 - **Redpanda `v26.3.1`**: `write_caching_default=false` (verified via `rpk cluster config get`), `acks=all` (`-1`), replication factor 3, 3 partitions, compression off.
 
-#### KV workloads (`kv-write`, `kv-read`, 256 B values)
+#### Before the fix
 
-| workload | clients | system | ops in 60 s | ops/s | p50 (ms) | p99 (ms) | p999 (ms) | errors | JSON |
-|----------|--------:|--------|------------:|------:|---------:|---------:|----------:|-------:|------|
-| `kv-write` | 1 | Strata | 76,823 | 1,280.4 | 0.72 | 0.93 | 10.84 | 0 | [results/m7/strata-kv-write-c1.json](results/m7/strata-kv-write-c1.json) |
-| `kv-write` | 1 | etcd `v3.7.4` | 106,848 | 1,780.8 | 0.57 | 0.82 | 1.49 | 0 | [results/m7/etcd-kv-write-c1.json](results/m7/etcd-kv-write-c1.json) |
-| `kv-write` | 16 | Strata | 230,312 | 3,838.5 | 1.29 | 41.95 | 42.37 | 0 | [results/m7/strata-kv-write-c16.json](results/m7/strata-kv-write-c16.json) |
-| `kv-write` | 16 | etcd `v3.7.4` | 903,612 | 15,060.2 | 1.05 | 2.41 | 3.81 | 0 | [results/m7/etcd-kv-write-c16.json](results/m7/etcd-kv-write-c16.json) |
-| `kv-write` | 64 | Strata | 784,612 | 13,076.9 | 2.19 | 42.66 | 48.00 | 0 | [results/m7/strata-kv-write-c64.json](results/m7/strata-kv-write-c64.json) |
-| `kv-write` | 64 | etcd `v3.7.4` | 1,926,757 | 32,112.6 | 1.95 | 4.54 | 6.12 | 0 | [results/m7/etcd-kv-write-c64.json](results/m7/etcd-kv-write-c64.json) |
-| `kv-read` | 16 | Strata | 22,928 | 382.1 | 42.02 | 42.21 | 42.27 | 0 | [results/m7/strata-kv-read-c16.json](results/m7/strata-kv-read-c16.json) |
-| `kv-read` | 16 | etcd `v3.7.4` | 1,245,102 | 20,751.7 | 0.76 | 1.19 | 1.88 | 0 | [results/m7/etcd-kv-read-c16.json](results/m7/etcd-kv-read-c16.json) |
-| `kv-read` | 64 | Strata | 1,073,184 | 17,886.4 | 2.85 | 41.47 | 43.90 | 0 | [results/m7/strata-kv-read-c64.json](results/m7/strata-kv-read-c64.json) |
-| `kv-read` | 64 | etcd `v3.7.4` | 3,539,137 | 58,985.6 | 1.07 | 1.83 | 3.16 | 0 | [results/m7/etcd-kv-read-c64.json](results/m7/etcd-kv-read-c64.json) |
+The initial M7 Linux run hit a ~42 ms latency floor on Strata (`kv-read` c=16 p50 42.02 ms, ~42 ms p99/p999 across KV and log-produce) because `TcpIncoming::from(listener)` in `strata-server` left `TCP_NODELAY` unset on accepted client and peer sockets, colliding with Linux's 40 ms delayed ACK timer ([details](seeds/m7/nodelay-missing-on-accepted-sockets.md), fixed in `d34dfba`; local Mac development check before/after in [results/m7/nodelay-check-mac.json](results/m7/nodelay-check-mac.json)); etcd's 7,024.8 ms recovery median reflected the old sequential recovery probe hitting etcd's 7 s forwarding timeout rather than etcd recovery.
 
-#### Log workloads (`log-produce`, `log-consume`, 1 KiB records, 3 partitions)
-
-| workload | clients / rate | system | records in 60 s | rec/s | p50 (ms) | p99 (ms) | p999 (ms) | errors | JSON |
-|----------|---------------:|--------|----------------:|------:|---------:|---------:|----------:|-------:|------|
-| `log-produce` | 1 | Strata | 58,351 | 972.5 | 0.76 | 2.45 | 41.15 | 668 | [results/m7/strata-log-produce-c1.json](results/m7/strata-log-produce-c1.json) |
-| `log-produce` | 1 | Redpanda `v26.3.1` | 182,847 | 3,047.4 | 0.27 | 0.53 | 3.12 | 0 | [results/m7/redpanda-log-produce-c1.json](results/m7/redpanda-log-produce-c1.json) |
-| `log-produce` | 16 | Strata | 138,931 | 2,315.5 | 1.41 | 42.24 | 483.58 | 5,740 | [results/m7/strata-log-produce-c16.json](results/m7/strata-log-produce-c16.json) |
-| `log-produce` | 16 | Redpanda `v26.3.1` | 1,155,061 | 19,251.0 | 0.81 | 1.20 | 3.06 | 0 | [results/m7/redpanda-log-produce-c16.json](results/m7/redpanda-log-produce-c16.json) |
-| `log-produce` (first run) | 64 | Strata | 0 | 0.0 | — | — | — | 767 | [results/m7/pre-rerun/strata-log-produce-c64.json](results/m7/pre-rerun/strata-log-produce-c64.json) |
-| `log-produce` (fresh dir) | 64 | Strata | 22,016 | 366.9 | 178.56 | 224.38 | 232.45 | 0 | [results/m7/strata-log-produce-c64.json](results/m7/strata-log-produce-c64.json) |
-| `log-produce` | 64 | Redpanda `v26.3.1` | 3,048,271 | 50,804.5 | 1.22 | 3.07 | 3.73 | 0 | [results/m7/redpanda-log-produce-c64.json](results/m7/redpanda-log-produce-c64.json) |
-| `log-consume` | 1,000/s | Strata | 53,675 | 894.6 | 2.64 | 418.30 | 745.47 | 6,324 prod / 1,259 cons | [results/m7/strata-log-consume.json](results/m7/strata-log-consume.json) |
-| `log-consume` | 1,000/s | Redpanda `v26.3.1` | 58,517 | 975.3 | 0.75 | 81.28 | 133.50 | 1,483 prod / 0 cons | [results/m7/redpanda-log-consume.json](results/m7/redpanda-log-consume.json) |
-
-#### Leader-kill recovery (`recovery`, 20 SIGKILLs under 16-client `kv-write` load, 256 B values)
-
-| system | kills | background ops / errors | min (ms) | median (ms) | p90 (ms) | max (ms) | JSON |
-|--------|------:|------------------------:|---------:|------------:|---------:|---------:|------|
-| Strata | 20 | 162,762 / 4,725 | 168.7 | 250.6 | 319.7 | 356.7 | [results/m7/strata-recovery.json](results/m7/strata-recovery.json) |
-| etcd `v3.7.4` | 20 | 901,485 / 0 | 7,022.3 | 7,024.8 | 7,026.8 | 7,027.4 | [results/m7/etcd-recovery.json](results/m7/etcd-recovery.json) |
+| workload | clients / rate | system | ops / rec in 60 s | rate (/s) | p50 / med (ms) | p99 / p90 (ms) | p999 / max (ms) | errors | JSON |
+|----------|---------------:|--------|------------------:|----------:|---------------:|---------------:|----------------:|-------:|------|
+| `kv-write` (256 B) | 1 | Strata | 76,823 | 1,280.4 | 0.72 | 0.93 | 10.84 | 0 | [pre-fix/strata-kv-write-c1.json](results/m7/pre-fix/strata-kv-write-c1.json) |
+| `kv-write` (256 B) | 1 | etcd `v3.7.4` | 106,848 | 1,780.8 | 0.57 | 0.82 | 1.49 | 0 | [pre-fix/etcd-kv-write-c1.json](results/m7/pre-fix/etcd-kv-write-c1.json) |
+| `kv-write` (256 B) | 16 | Strata | 230,312 | 3,838.5 | 1.29 | 41.95 | 42.37 | 0 | [pre-fix/strata-kv-write-c16.json](results/m7/pre-fix/strata-kv-write-c16.json) |
+| `kv-write` (256 B) | 16 | etcd `v3.7.4` | 903,612 | 15,060.2 | 1.05 | 2.41 | 3.81 | 0 | [pre-fix/etcd-kv-write-c16.json](results/m7/pre-fix/etcd-kv-write-c16.json) |
+| `kv-write` (256 B) | 64 | Strata | 784,612 | 13,076.9 | 2.19 | 42.66 | 48.00 | 0 | [pre-fix/strata-kv-write-c64.json](results/m7/pre-fix/strata-kv-write-c64.json) |
+| `kv-write` (256 B) | 64 | etcd `v3.7.4` | 1,926,757 | 32,112.6 | 1.95 | 4.54 | 6.12 | 0 | [pre-fix/etcd-kv-write-c64.json](results/m7/pre-fix/etcd-kv-write-c64.json) |
+| `kv-read` (256 B) | 16 | Strata | 22,928 | 382.1 | 42.02 | 42.21 | 42.27 | 0 | [pre-fix/strata-kv-read-c16.json](results/m7/pre-fix/strata-kv-read-c16.json) |
+| `kv-read` (256 B) | 16 | etcd `v3.7.4` | 1,245,102 | 20,751.7 | 0.76 | 1.19 | 1.88 | 0 | [pre-fix/etcd-kv-read-c16.json](results/m7/pre-fix/etcd-kv-read-c16.json) |
+| `kv-read` (256 B) | 64 | Strata | 1,073,184 | 17,886.4 | 2.85 | 41.47 | 43.90 | 0 | [pre-fix/strata-kv-read-c64.json](results/m7/pre-fix/strata-kv-read-c64.json) |
+| `kv-read` (256 B) | 64 | etcd `v3.7.4` | 3,539,137 | 58,985.6 | 1.07 | 1.83 | 3.16 | 0 | [pre-fix/etcd-kv-read-c64.json](results/m7/pre-fix/etcd-kv-read-c64.json) |
+| `log-produce` (1 KiB, 3p) | 1 | Strata | 58,351 | 972.5 | 0.76 | 2.45 | 41.15 | 668 | [pre-fix/strata-log-produce-c1.json](results/m7/pre-fix/strata-log-produce-c1.json) |
+| `log-produce` (1 KiB, 3p) | 1 | Redpanda `v26.3.1` | 182,847 | 3,047.4 | 0.27 | 0.53 | 3.12 | 0 | [pre-fix/redpanda-log-produce-c1.json](results/m7/pre-fix/redpanda-log-produce-c1.json) |
+| `log-produce` (1 KiB, 3p) | 16 | Strata | 138,931 | 2,315.5 | 1.41 | 42.24 | 483.58 | 5,740 | [pre-fix/strata-log-produce-c16.json](results/m7/pre-fix/strata-log-produce-c16.json) |
+| `log-produce` (1 KiB, 3p) | 16 | Redpanda `v26.3.1` | 1,155,061 | 19,251.0 | 0.81 | 1.20 | 3.06 | 0 | [pre-fix/redpanda-log-produce-c16.json](results/m7/pre-fix/redpanda-log-produce-c16.json) |
+| `log-produce` (1 KiB, 3p, unwiped) | 64 | Strata | 0 | 0.0 | — | — | — | 767 | [pre-rerun/strata-log-produce-c64.json](results/m7/pre-rerun/strata-log-produce-c64.json) |
+| `log-produce` (1 KiB, 3p, wiped) | 64 | Strata | 22,016 | 366.9 | 178.56 | 224.38 | 232.45 | 0 | [pre-fix/strata-log-produce-c64.json](results/m7/pre-fix/strata-log-produce-c64.json) |
+| `log-produce` (1 KiB, 3p) | 64 | Redpanda `v26.3.1` | 3,048,271 | 50,804.5 | 1.22 | 3.07 | 3.73 | 0 | [pre-fix/redpanda-log-produce-c64.json](results/m7/pre-fix/redpanda-log-produce-c64.json) |
+| `log-consume` (1 KiB, 3p) | 1,000/s | Strata | 53,675 | 894.6 | 2.64 | 418.30 | 745.47 | 6,324 / 1,259 | [pre-fix/strata-log-consume.json](results/m7/pre-fix/strata-log-consume.json) |
+| `log-consume` (1 KiB, 3p) | 1,000/s | Redpanda `v26.3.1` | 58,517 | 975.3 | 0.75 | 81.28 | 133.50 | 1,483 / 0 | [pre-fix/redpanda-log-consume.json](results/m7/pre-fix/redpanda-log-consume.json) |
+| `recovery` (20 kills) | 16 | Strata | 162,762 bg | — | 250.6 | 319.7 | 356.7 | 4,725 | [pre-fix/strata-recovery.json](results/m7/pre-fix/strata-recovery.json) |
+| `recovery` (20 kills) | 16 | etcd `v3.7.4` | 901,485 bg | — | 7,024.8 | 7,026.8 | 7,027.4 | 0 | [pre-fix/etcd-recovery.json](results/m7/pre-fix/etcd-recovery.json) |
 
 Commands:
 
@@ -249,12 +241,6 @@ Commands:
 scripts/m7-cost.sh
 STRATA_M7_MAX_USD=8 scripts/m7-cloud.sh
 ```
-
-Each JSON file's `command` field records the exact `strata-bench` invocation. Findings (losses stated plainly):
-
-- **KV (Strata vs etcd)**: Strata loses to etcd across all `kv-write` and `kv-read` concurrency levels. At 64 clients, etcd reaches 32,112.6 vs 13,076.9 writes/s (2.46×) and 58,985.6 vs 17,886.4 linearizable reads/s (3.30×), with much tighter tail latency (p99 4.54 ms vs 42.66 ms on writes; 1.83 ms vs 41.47 ms on reads). Strata's 16-client `kv-read` collapsed to 382.1 ops/s with 42.02 ms p50 (40.70–42.34 ms range), and `kv-write` c16/c64 and `kv-read` c64 show a ~42 ms p99 band — the signature of Linux's 40 ms TCP delayed-ACK timer on peer/client sockets without `TCP_NODELAY`.
-- **Log (Strata vs Redpanda)**: Strata loses to Redpanda on every log workload. Redpanda delivers 3,047.4 / 19,251.0 / 50,804.5 rec/s at 1 / 16 / 64 producers with 0 errors and 0.53–3.07 ms p99, vs Strata's 972.5 / 2,315.5 / 366.9 rec/s. Strata hit errors at c1 (668) and c16 (5,740), and failed on its first c64 run (0 records, 767 errors, kept in [results/m7/pre-rerun/strata-log-produce-c64.json](results/m7/pre-rerun/strata-log-produce-c64.json)) because cumulative topic records from `prod-c1` and `prod-c16` exceeded Strata's documented 4 MiB unchunked `InstallSnapshot` limit; one rerun on a freshly wiped `/data/strata` ([results/m7/strata-log-produce-c64.json](results/m7/strata-log-produce-c64.json)) ran with 0 errors at 366.9 rec/s and 178.56 ms p50. Strata replicates all 3 partitions through a single Raft group on one `NodeLoop` thread that synchronously snapshots and fsyncs every 1,000 entries, whereas Redpanda runs Seastar with one Raft group per partition across 3 brokers. On `log-consume` (1,000 rec/s target), Redpanda achieves 975.3 rec/s with 0.75 ms p50 / 81.28 ms p99 (1,483 produce errors, 0 consume errors) vs Strata's 894.6 rec/s with 2.64 ms p50 / 418.30 ms p99 (6,324 produce errors, 1,259 consume errors).
-- **Recovery (Strata vs etcd)**: Strata recovers faster under default timeouts — 250.6 ms median (168.7–356.7 ms) with a 150–300 ms election timeout vs etcd's 7,024.8 ms median (7,022.3–7,027.4 ms). The etcd figure reflects etcd's default 1,000 ms election timeout plus its `5s + 2 * electionTimeout = 7s` server-side forwarding timeout on a surviving follower when `strata-bench`'s sequential post-kill probe hits that follower before the new election completes; during the 20 kills etcd still completed 901,485 background writes with 0 errors vs Strata's 162,762 ops with 4,725 errors.
 
 ### TLA+ model checking (`spec/StrataRaft.tla`)
 
