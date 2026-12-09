@@ -12,7 +12,7 @@ use strata_bench::kafka::KafkaDriver;
 use strata_bench::report::{cpu, git_dirty, git_sha, kernel};
 use strata_bench::strata::StrataDriver;
 use strata_bench::workload::{
-    run_kv_read, run_kv_write, run_log_consume, run_log_produce, run_recovery,
+    KvDriver, LogDriver, run_kv_read, run_kv_write, run_log_consume, run_log_produce, run_recovery,
 };
 
 struct Args {
@@ -128,6 +128,81 @@ fn parse_args() -> Result<Args, Box<dyn Error>> {
     })
 }
 
+async fn run_kv<D: KvDriver>(
+    driver: D,
+    args: &Args,
+    value_bytes: usize,
+    warmup: Duration,
+    measure: Duration,
+) -> Result<Value, Box<dyn Error>> {
+    match args.workload.as_str() {
+        "kv-write" => Ok(serde_json::to_value(
+            run_kv_write(driver, args.clients, value_bytes, warmup, measure).await,
+        )?),
+        "kv-read" => Ok(serde_json::to_value(
+            run_kv_read(driver, args.clients, value_bytes, warmup, measure).await?,
+        )?),
+        "recovery" => {
+            let kill_cmd = args
+                .kill_cmd
+                .as_deref()
+                .ok_or("--kill-cmd is required for recovery")?;
+            let restart_cmd = args
+                .restart_cmd
+                .as_deref()
+                .ok_or("--restart-cmd is required for recovery")?;
+            Ok(serde_json::to_value(
+                run_recovery(
+                    driver,
+                    args.kills,
+                    args.clients,
+                    value_bytes,
+                    kill_cmd,
+                    restart_cmd,
+                )
+                .await?,
+            )?)
+        }
+        wl => Err(format!("unsupported KV workload: {wl}").into()),
+    }
+}
+
+async fn run_log<D: LogDriver>(
+    driver: D,
+    args: &Args,
+    value_bytes: usize,
+    warmup: Duration,
+    measure: Duration,
+) -> Result<Value, Box<dyn Error>> {
+    match args.workload.as_str() {
+        "log-produce" => Ok(serde_json::to_value(
+            run_log_produce(
+                driver,
+                &args.topic,
+                args.partitions,
+                args.clients,
+                value_bytes,
+                warmup,
+                measure,
+            )
+            .await?,
+        )?),
+        "log-consume" => Ok(serde_json::to_value(
+            run_log_consume(
+                driver,
+                &args.topic,
+                args.partitions,
+                args.rate,
+                value_bytes,
+                warmup,
+                measure,
+            )
+            .await?,
+        )?),
+        wl => Err(format!("unsupported log workload: {wl}").into()),
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args = parse_args()?;
@@ -141,124 +216,46 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let warmup = Duration::from_secs(args.warmup_s);
     let measure = Duration::from_secs(args.measure_s);
 
-    let result: Value = match (args.system.as_str(), args.workload.as_str()) {
-        ("strata", "kv-write") => {
-            let driver = StrataDriver::connect(args.endpoints.clone())?;
-            let r = run_kv_write(driver, args.clients, value_bytes, warmup, measure).await;
-            serde_json::to_value(r)?
-        }
-        ("strata", "kv-read") => {
-            let driver = StrataDriver::connect(args.endpoints.clone())?;
-            let r = run_kv_read(driver, args.clients, value_bytes, warmup, measure).await?;
-            serde_json::to_value(r)?
-        }
-        ("strata", "log-produce") => {
-            let driver = StrataDriver::connect(args.endpoints.clone())?;
-            let r = run_log_produce(
-                driver,
-                &args.topic,
-                args.partitions,
-                args.clients,
+    let result = match (args.system.as_str(), args.workload.as_str()) {
+        ("strata", "kv-write" | "kv-read" | "recovery") => {
+            run_kv(
+                StrataDriver::connect(args.endpoints.clone())?,
+                &args,
                 value_bytes,
                 warmup,
                 measure,
             )
-            .await?;
-            serde_json::to_value(r)?
+            .await?
         }
-        ("strata", "log-consume") => {
-            let driver = StrataDriver::connect(args.endpoints.clone())?;
-            let r = run_log_consume(
-                driver,
-                &args.topic,
-                args.partitions,
-                args.rate,
+        ("strata", "log-produce" | "log-consume") => {
+            run_log(
+                StrataDriver::connect(args.endpoints.clone())?,
+                &args,
                 value_bytes,
                 warmup,
                 measure,
             )
-            .await?;
-            serde_json::to_value(r)?
+            .await?
         }
-        ("strata", "recovery") => {
-            let driver = StrataDriver::connect(args.endpoints.clone())?;
-            let kill_cmd = args
-                .kill_cmd
-                .as_deref()
-                .ok_or("--kill-cmd is required for recovery")?;
-            let restart_cmd = args
-                .restart_cmd
-                .as_deref()
-                .ok_or("--restart-cmd is required for recovery")?;
-            let r = run_recovery(
-                driver,
-                args.kills,
-                args.clients,
-                value_bytes,
-                kill_cmd,
-                restart_cmd,
-            )
-            .await?;
-            serde_json::to_value(r)?
-        }
-        ("etcd", "kv-write") => {
-            let driver = EtcdDriver::connect(args.endpoints.clone())?;
-            let r = run_kv_write(driver, args.clients, value_bytes, warmup, measure).await;
-            serde_json::to_value(r)?
-        }
-        ("etcd", "kv-read") => {
-            let driver = EtcdDriver::connect(args.endpoints.clone())?;
-            let r = run_kv_read(driver, args.clients, value_bytes, warmup, measure).await?;
-            serde_json::to_value(r)?
-        }
-        ("etcd", "recovery") => {
-            let driver = EtcdDriver::connect(args.endpoints.clone())?;
-            let kill_cmd = args
-                .kill_cmd
-                .as_deref()
-                .ok_or("--kill-cmd is required for recovery")?;
-            let restart_cmd = args
-                .restart_cmd
-                .as_deref()
-                .ok_or("--restart-cmd is required for recovery")?;
-            let r = run_recovery(
-                driver,
-                args.kills,
-                args.clients,
-                value_bytes,
-                kill_cmd,
-                restart_cmd,
-            )
-            .await?;
-            serde_json::to_value(r)?
-        }
-        ("redpanda", "log-produce") => {
-            let driver = KafkaDriver::connect(args.endpoints.clone())?;
-            let r = run_log_produce(
-                driver,
-                &args.topic,
-                args.partitions,
-                args.clients,
+        ("etcd", "kv-write" | "kv-read" | "recovery") => {
+            run_kv(
+                EtcdDriver::connect(args.endpoints.clone())?,
+                &args,
                 value_bytes,
                 warmup,
                 measure,
             )
-            .await?;
-            serde_json::to_value(r)?
+            .await?
         }
-        ("redpanda", "log-consume") => {
-            let driver = KafkaDriver::connect(args.endpoints.clone())?;
-            let r = run_log_consume(
-                driver,
-                &args.topic,
-                args.partitions,
-                args.rate,
+        ("redpanda", "log-produce" | "log-consume") => {
+            run_log(
+                KafkaDriver::connect(args.endpoints.clone())?,
+                &args,
                 value_bytes,
                 warmup,
                 measure,
             )
-            .await?;
-            serde_json::to_value(r)?
+            .await?
         }
         (sys, wl) => {
             return Err(format!("unsupported system/workload combination: {sys} / {wl}").into());

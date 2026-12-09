@@ -125,22 +125,6 @@ pub fn run_power_loss_with_faults(seed: u64, faults: DiskFaults) -> PowerLossRep
     let full_cut_at = 1200 + rng.below(1000);
     let mut next_cut_at = 300 + rng.below(300);
 
-    let crash_node = |node: &mut Node,
-                      network: &SimNetwork,
-                      rng: &mut SplitMix64,
-                      now: u64,
-                      power_losses: &mut u64| {
-        if let Some(raft) = node.raft.take() {
-            let mut disk = raft.into_disk();
-            disk.crash();
-            node.parked = Some(disk);
-            node.restart_at = now + 80 + rng.below(350);
-            node.crash_by = None;
-            network.set_down(node.id, true);
-            *power_losses += 1;
-        }
-    };
-
     let total_ms = ACTIVE_MS + SETTLE_MS;
     'sim: for now in 0..total_ms {
         if now == ACTIVE_MS {
@@ -493,6 +477,24 @@ fn step_node(
     Ok(not_leader)
 }
 
+fn crash_node(
+    node: &mut Node,
+    network: &SimNetwork,
+    rng: &mut SplitMix64,
+    now: u64,
+    power_losses: &mut u64,
+) {
+    if let Some(raft) = node.raft.take() {
+        let mut disk = raft.into_disk();
+        disk.crash();
+        node.parked = Some(disk);
+        node.restart_at = now + 80 + rng.below(350);
+        node.crash_by = None;
+        network.set_down(node.id, true);
+        *power_losses += 1;
+    }
+}
+
 fn handle_disk_error(
     node: &mut Node,
     network: &SimNetwork,
@@ -504,14 +506,6 @@ fn handle_disk_error(
     if node.crash_by.is_none() {
         return Err(format!("unexpected disk error on node {}: {err}", node.id));
     }
-    if let Some(raft) = node.raft.take() {
-        let mut disk = raft.into_disk();
-        disk.crash();
-        node.parked = Some(disk);
-        node.restart_at = now + 80 + rng.below(350);
-        node.crash_by = None;
-        network.set_down(node.id, true);
-        *power_losses += 1;
-    }
+    crash_node(node, network, rng, now, power_losses);
     Ok(())
 }
