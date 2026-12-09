@@ -14,3 +14,4 @@ pub use disk::FsDisk;
 pub use metrics::Metrics;
 pub use node::{append, health, read, serve};
 pub use trace::Tracing;
+pub use transport::TcpNetwork;
