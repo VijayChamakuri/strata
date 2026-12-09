@@ -134,5 +134,212 @@
     },
     "catch_up_wait_s": 30.259,
     "follower_failed_to_catch_up": true
+  },
+  "after": {
+    "git_sha": "62ae5469827adfe6ff7e12ee9543703f0070a292",
+    "result": {
+      "errors": 0,
+      "errors_by_kind": {},
+      "latency_ms": {
+        "max": 196.607,
+        "min": 0.974,
+        "p50": 2.603,
+        "p99": 18.543,
+        "p999": 61.055
+      },
+      "ops": 268296,
+      "ops_per_s": 4471.6
+    },
+    "load_end": {
+      "elapsed_s": 70.23,
+      "install_snapshot_rpc_attempts": 0,
+      "ship_calls": 0,
+      "snapshot_heartbeats_queued": 0,
+      "ship_total_seconds": 0.0,
+      "ship_max_seconds": 0.0,
+      "largest_snapshot_bytes": 0,
+      "leader_changes_by_node": [
+        0,
+        0,
+        0
+      ],
+      "term_by_node": [
+        1,
+        1,
+        1
+      ],
+      "applied_index_by_node": [
+        321481,
+        321481,
+        321481
+      ],
+      "commit_index_by_node": [
+        321481,
+        321481,
+        321481
+      ],
+      "partition_log_bytes_by_node": [
+        [
+          114013800,
+          114010610,
+          114012740
+        ],
+        [
+          114013800,
+          114010610,
+          114012740
+        ],
+        [
+          114013800,
+          114010610,
+          114012740
+        ]
+      ]
+    },
+    "after_catch_up_wait": {
+      "elapsed_s": 70.732,
+      "install_snapshot_rpc_attempts": 0,
+      "ship_calls": 0,
+      "snapshot_heartbeats_queued": 0,
+      "ship_total_seconds": 0.0,
+      "ship_max_seconds": 0.0,
+      "largest_snapshot_bytes": 0,
+      "leader_changes_by_node": [
+        0,
+        0,
+        0
+      ],
+      "term_by_node": [
+        1,
+        1,
+        1
+      ],
+      "applied_index_by_node": [
+        321481,
+        321481,
+        321481
+      ],
+      "commit_index_by_node": [
+        321481,
+        321481,
+        321481
+      ],
+      "partition_log_bytes_by_node": [
+        [
+          114013800,
+          114010610,
+          114012740
+        ],
+        [
+          114013800,
+          114010610,
+          114012740
+        ],
+        [
+          114013800,
+          114010610,
+          114012740
+        ]
+      ]
+    },
+    "catch_up_wait_s": 0.502,
+    "follower_failed_to_catch_up": false
+  },
+  "after_follower_restart": {
+    "git_sha": "62ae5469827adfe6ff7e12ee9543703f0070a292",
+    "scenario": "Same cluster, workload and fresh data as above. A follower is stopped 20 s after the client starts and restarted on the same data 20 s later; the load continues through the 70 s run. Samples are about 1 s apart; the transfer window spans samples where snapshot transfers or queued heartbeats increased. Catch-up allows 60 s after client exit. The pre-fix build was not run in this scenario.",
+    "result": {
+      "errors": 1234,
+      "errors_by_kind": {
+        "grpc:Unavailable": 418,
+        "strata:NotLeader": 816
+      },
+      "latency_ms": {
+        "max": 939.007,
+        "min": 0.727,
+        "p50": 2.187,
+        "p99": 18.191,
+        "p999": 70.143
+      },
+      "ops": 263011,
+      "ops_per_s": 4383.516666666666
+    },
+    "stopped_node": 1,
+    "leader_at_stop": 3,
+    "stopped_at_s": 20.271,
+    "restarted_at_s": 40.318,
+    "leader_commit_at_restart": 248882,
+    "load_end_s": 70.301,
+    "install_snapshot_transfers": 5,
+    "ship_calls": 5,
+    "ship_total_seconds": 9.41613746,
+    "ship_max_seconds": 3.04791696,
+    "largest_snapshot_bytes": 334538852,
+    "snapshot_heartbeats_queued": 654,
+    "transfers_in_flight_s": [
+      41.321,
+      77.974
+    ],
+    "terms_while_transfers_in_flight": [
+      4
+    ],
+    "leaders_while_transfers_in_flight": [
+      3
+    ],
+    "term_changes": [
+      {
+        "between_s": [
+          34.302,
+          35.305
+        ],
+        "terms_before": [
+          1
+        ],
+        "terms_after": [
+          4
+        ],
+        "snapshot_transfer_started": false
+      }
+    ],
+    "leader_changes_by_node": [
+      null,
+      0,
+      0
+    ],
+    "term_by_node": [
+      4,
+      4,
+      4
+    ],
+    "restarted_node_snapshot_installs": [
+      {
+        "seen_at_s": 48.394,
+        "applied_index": 248856
+      },
+      {
+        "seen_at_s": 56.518,
+        "applied_index": 259913
+      },
+      {
+        "seen_at_s": 65.682,
+        "applied_index": 278978
+      },
+      {
+        "seen_at_s": 72.332,
+        "applied_index": 302075
+      },
+      {
+        "seen_at_s": 77.974,
+        "applied_index": 317164
+      }
+    ],
+    "converged_at_s": 78.98,
+    "converged_after_load_end_s": 8.679,
+    "applied_index_by_node": [
+      318010,
+      318010,
+      318010
+    ],
+    "follower_failed_to_catch_up": false
   }
 }
