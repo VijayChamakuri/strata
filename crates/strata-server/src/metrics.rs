@@ -146,12 +146,6 @@ impl Metrics {
     }
 }
 
-impl Default for Metrics {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 pub async fn serve(
     listener: TcpListener,
     metrics: Arc<Metrics>,

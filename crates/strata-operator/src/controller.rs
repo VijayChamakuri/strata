@@ -49,11 +49,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             },
         )
         .run(reconcile, error_policy, ctx)
-        .for_each(|res| async move {
-            if let Err(err) = res {
-                eprintln!("reconcile error: {err}");
-            }
-        })
+        .for_each(|_| async {})
         .await;
     Ok(())
 }

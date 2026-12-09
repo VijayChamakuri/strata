@@ -19,7 +19,6 @@ fn parse_load(args: &[&str]) -> Result<LoadConfig, Box<dyn Error>> {
         retry_ms: 5000,
         keys: 24,
         sleep_ms: 25,
-        duration_secs: None,
         allow_failed_writes: false,
     };
     let mut i = 0;
@@ -40,7 +39,6 @@ fn parse_load(args: &[&str]) -> Result<LoadConfig, Box<dyn Error>> {
                     "--retry-ms" => config.retry_ms = value.parse()?,
                     "--keys" => config.keys = value.parse()?,
                     "--sleep-ms" => config.sleep_ms = value.parse()?,
-                    "--duration-secs" => config.duration_secs = Some(value.parse()?),
                     other => return Err(format!("unknown flag {other}").into()),
                 }
                 i += 2;

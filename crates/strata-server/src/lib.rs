@@ -11,7 +11,6 @@ mod transport;
 pub use clock::SystemClock;
 pub use cluster::{ClusterConfig, ClusterNode, broker_client, client as cluster_client};
 pub use disk::FsDisk;
-pub use metrics::Metrics;
 pub use node::{append, health, read, serve};
 pub use trace::Tracing;
 pub use transport::TcpNetwork;

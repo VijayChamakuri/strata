@@ -27,7 +27,6 @@ pub struct LoadConfig {
     pub retry_ms: u64,
     pub keys: usize,
     pub sleep_ms: u64,
-    pub duration_secs: Option<u64>,
     pub allow_failed_writes: bool,
 }
 
@@ -369,15 +368,7 @@ pub async fn run_load(config: LoadConfig) -> Result<(), Box<dyn Error>> {
         clients.push(tokio::spawn(run_client(client_base + id, shared.clone())));
     }
 
-    if let Some(secs) = config.duration_secs {
-        let end = Instant::now() + Duration::from_secs(secs);
-        while shared.running.load(Ordering::SeqCst) && Instant::now() < end {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        shared.running.store(false, Ordering::SeqCst);
-    } else {
-        let _ = control.await;
-    }
+    let _ = control.await;
 
     for client in clients {
         client.await?;
