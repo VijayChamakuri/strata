@@ -127,6 +127,17 @@ run_ssh() {
   ssh "${SSH_OPTS[@]}" "ubuntu@${host}" "$@"
 }
 
+run_ssh_script() {
+  local host="$1"
+  shift
+  local quoted=""
+  local arg
+  for arg in "$@"; do
+    quoted+=" $(printf '%q' "$arg")"
+  done
+  ssh "${SSH_OPTS[@]}" "ubuntu@${host}" "bash -s --${quoted}"
+}
+
 TF_APPLIED=1
 terraform -chdir="${ROOT}/deploy/aws" init -input=false
 terraform -chdir="${ROOT}/deploy/aws" apply -input=false -auto-approve
@@ -175,7 +186,7 @@ scp "${SSH_OPTS[@]}" "${TMPDIR_M7}/strata.tar.gz" "ubuntu@${C_PUB}:/data/strata.
 
 install_server() {
   local host="$1"
-  run_ssh "$host" bash -s -- "$ETCD_VERSION" "$ETCD_SHA256" "$REDPANDA_PKG_VER" <<'REMOTE'
+  run_ssh_script "$host" "$ETCD_VERSION" "$ETCD_SHA256" "$REDPANDA_PKG_VER" <<'REMOTE'
 set -euo pipefail
 ETCD_VER="$1"
 ETCD_SHA="$2"
@@ -197,7 +208,7 @@ REMOTE
 }
 
 build_client() {
-  run_ssh "$C_PUB" bash -s -- "$RUST_CHANNEL" <<'REMOTE'
+  run_ssh_script "$C_PUB" "$RUST_CHANNEL" <<'REMOTE'
 set -euo pipefail
 RUST_VER="$1"
 sudo apt-get update -qq
@@ -227,7 +238,7 @@ for pid in "${PIDS[@]}"; do
   wait "$pid"
 done
 
-run_ssh "$C_PUB" bash -s -- "$S1_PRIV" "$S2_PRIV" "$S3_PRIV" <<'REMOTE'
+run_ssh_script "$C_PUB" "$S1_PRIV" "$S2_PRIV" "$S3_PRIV" <<'REMOTE'
 set -euo pipefail
 for ip in "$1" "$2" "$3"; do
   scp -i /home/ubuntu/.ssh/m7_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
@@ -246,7 +257,7 @@ RP_ENDPOINTS="${S1_PRIV}:9092,${S2_PRIV}:9092,${S3_PRIV}:9092"
 
 setup_strata_node() {
   local host="$1" id="$2" priv="$3"
-  run_ssh "$host" bash -s -- "$id" "$priv" "$STRATA_PEERS" <<'REMOTE'
+  run_ssh_script "$host" "$id" "$priv" "$STRATA_PEERS" <<'REMOTE'
 set -euo pipefail
 ID="$1"
 PRIV="$2"
@@ -273,7 +284,7 @@ REMOTE
 
 setup_etcd_node() {
   local host="$1" id="$2" priv="$3"
-  run_ssh "$host" bash -s -- "$id" "$priv" "$ETCD_CLUSTER" <<'REMOTE'
+  run_ssh_script "$host" "$id" "$priv" "$ETCD_CLUSTER" <<'REMOTE'
 set -euo pipefail
 ID="$1"
 PRIV="$2"
@@ -304,7 +315,7 @@ stop_service_pid() {
   run_ssh "$host" "if [ -f /tmp/${svc}.pid ]; then sudo kill -9 \$(cat /tmp/${svc}.pid) 2>/dev/null || true; rm -f /tmp/${svc}.pid; fi"
 }
 
-run_ssh "$C_PUB" bash -s -- "$S1_PRIV" "$S2_PRIV" "$S3_PRIV" <<'REMOTE'
+run_ssh_script "$C_PUB" "$S1_PRIV" "$S2_PRIV" "$S3_PRIV" <<'REMOTE'
 set -euo pipefail
 mkdir -p /tmp/ssh-mux
 for ip in "$1" "$2" "$3"; do
@@ -352,7 +363,7 @@ done
 sleep 3
 
 STRATA_SETTINGS='{"fsync":"always","group_commit":"on","metrics":"off","tracing":"off","nodes":3}'
-run_ssh "$C_PUB" bash -s -- "$STRATA_ENDPOINTS" "$GIT_SHA" "$GIT_DIRTY" "$STRATA_SETTINGS" "$INSTANCE_TYPE" "$AWS_REGION" "$DISK_DESC" "$WARMUP_S" "$MEASURE_S" "$CONSUME_RATE" "$RECOVERY_KILLS" <<'REMOTE'
+run_ssh_script "$C_PUB" "$STRATA_ENDPOINTS" "$GIT_SHA" "$GIT_DIRTY" "$STRATA_SETTINGS" "$INSTANCE_TYPE" "$AWS_REGION" "$DISK_DESC" "$WARMUP_S" "$MEASURE_S" "$CONSUME_RATE" "$RECOVERY_KILLS" <<'REMOTE'
 set -euo pipefail
 EP="$1"; VER="$2"; DIRTY="$3"; CFG="$4"; ITYPE="$5"; REG="$6"; DISK="$7"; W="$8"; M="$9"; RATE="${10}"; KILLS="${11}"
 export STRATA_GIT_SHA="$VER" STRATA_GIT_DIRTY="$DIRTY"
@@ -375,7 +386,7 @@ for h in "$S1_PUB" "$S2_PUB" "$S3_PUB"; do
 done
 sleep 3
 
-run_ssh "$C_PUB" bash -s -- "$STRATA_ENDPOINTS" "$GIT_SHA" "$GIT_DIRTY" "$STRATA_SETTINGS" "$INSTANCE_TYPE" "$AWS_REGION" "$DISK_DESC" "$WARMUP_S" "$MEASURE_S" "$RECOVERY_KILLS" <<'REMOTE'
+run_ssh_script "$C_PUB" "$STRATA_ENDPOINTS" "$GIT_SHA" "$GIT_DIRTY" "$STRATA_SETTINGS" "$INSTANCE_TYPE" "$AWS_REGION" "$DISK_DESC" "$WARMUP_S" "$MEASURE_S" "$RECOVERY_KILLS" <<'REMOTE'
 set -euo pipefail
 EP="$1"; VER="$2"; DIRTY="$3"; CFG="$4"; ITYPE="$5"; REG="$6"; DISK="$7"; W="$8"; M="$9"; KILLS="${10}"
 export STRATA_GIT_SHA="$VER" STRATA_GIT_DIRTY="$DIRTY"
@@ -406,7 +417,7 @@ done
 sleep 5
 
 ETCD_SETTINGS='{"fsync":"default (per-commit)","reads":"linearizable (serializable=false)","nodes":3}'
-run_ssh "$C_PUB" bash -s -- "$ETCD_ENDPOINTS" "$ETCD_VERSION" "$GIT_SHA" "$GIT_DIRTY" "$ETCD_SETTINGS" "$INSTANCE_TYPE" "$AWS_REGION" "$DISK_DESC" "$WARMUP_S" "$MEASURE_S" "$RECOVERY_KILLS" <<'REMOTE'
+run_ssh_script "$C_PUB" "$ETCD_ENDPOINTS" "$ETCD_VERSION" "$GIT_SHA" "$GIT_DIRTY" "$ETCD_SETTINGS" "$INSTANCE_TYPE" "$AWS_REGION" "$DISK_DESC" "$WARMUP_S" "$MEASURE_S" "$RECOVERY_KILLS" <<'REMOTE'
 set -euo pipefail
 EP="$1"; VER="$2"; SHA="$3"; DIRTY="$4"; CFG="$5"; ITYPE="$6"; REG="$7"; DISK="$8"; W="$9"; M="${10}"; KILLS="${11}"
 export STRATA_GIT_SHA="$SHA" STRATA_GIT_DIRTY="$DIRTY"
@@ -425,7 +436,7 @@ for h in "$S1_PUB" "$S2_PUB" "$S3_PUB"; do
 done
 sleep 5
 
-run_ssh "$C_PUB" bash -s -- "$ETCD_ENDPOINTS" "$ETCD_VERSION" "$GIT_SHA" "$GIT_DIRTY" "$ETCD_SETTINGS" "$INSTANCE_TYPE" "$AWS_REGION" "$DISK_DESC" "$WARMUP_S" "$MEASURE_S" "$RECOVERY_KILLS" <<'REMOTE'
+run_ssh_script "$C_PUB" "$ETCD_ENDPOINTS" "$ETCD_VERSION" "$GIT_SHA" "$GIT_DIRTY" "$ETCD_SETTINGS" "$INSTANCE_TYPE" "$AWS_REGION" "$DISK_DESC" "$WARMUP_S" "$MEASURE_S" "$RECOVERY_KILLS" <<'REMOTE'
 set -euo pipefail
 EP="$1"; VER="$2"; SHA="$3"; DIRTY="$4"; CFG="$5"; ITYPE="$6"; REG="$7"; DISK="$8"; W="$9"; M="${10}"; KILLS="${11}"
 export STRATA_GIT_SHA="$SHA" STRATA_GIT_DIRTY="$DIRTY"
@@ -448,7 +459,7 @@ scp "${SSH_OPTS[@]}" "ubuntu@${C_PUB}:/data/results/etcd-*.json" "${ROOT}/result
 echo "=== Phase 3/3: Redpanda ${REDPANDA_VERSION} ==="
 start_redpanda_node() {
   local host="$1" id="$2" priv="$3"
-  run_ssh "$host" bash -s -- "$id" "$priv" "$S1_PRIV" "$S2_PRIV" "$S3_PRIV" <<'REMOTE'
+  run_ssh_script "$host" "$id" "$priv" "$S1_PRIV" "$S2_PRIV" "$S3_PRIV" <<'REMOTE'
 set -euo pipefail
 ID="$1"; PRIV="$2"; S1="$3"; S2="$4"; S3="$5"
 sudo rm -rf /data/redpanda
@@ -519,7 +530,7 @@ fi
 run_ssh "$S1_PUB" "rpk -X admin.hosts=${S1_PRIV}:9644 cluster config set write_caching_default false && rpk -X admin.hosts=${S1_PRIV}:9644 cluster config set default_topic_replications 3 && rpk -X admin.hosts=${S1_PRIV}:9644 cluster config get write_caching_default"
 
 RP_SETTINGS='{"acks":"all (-1)","write_caching_default":false,"replication_factor":3,"partitions":3,"compression":"none","nodes":3}'
-run_ssh "$C_PUB" bash -s -- "$RP_ENDPOINTS" "$REDPANDA_VERSION" "$GIT_SHA" "$GIT_DIRTY" "$RP_SETTINGS" "$INSTANCE_TYPE" "$AWS_REGION" "$DISK_DESC" "$WARMUP_S" "$MEASURE_S" "$CONSUME_RATE" <<'REMOTE'
+run_ssh_script "$C_PUB" "$RP_ENDPOINTS" "$REDPANDA_VERSION" "$GIT_SHA" "$GIT_DIRTY" "$RP_SETTINGS" "$INSTANCE_TYPE" "$AWS_REGION" "$DISK_DESC" "$WARMUP_S" "$MEASURE_S" "$CONSUME_RATE" <<'REMOTE'
 set -euo pipefail
 EP="$1"; VER="$2"; SHA="$3"; DIRTY="$4"; CFG="$5"; ITYPE="$6"; REG="$7"; DISK="$8"; W="$9"; M="${10}"; RATE="${11}"
 export STRATA_GIT_SHA="$SHA" STRATA_GIT_DIRTY="$DIRTY"
