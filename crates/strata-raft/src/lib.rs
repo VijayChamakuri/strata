@@ -35,6 +35,7 @@ pub struct RaftConfig {
     pub election_max_ms: u64,
     pub max_entries_per_append: usize,
     pub snapshot_every: u64,
+    pub catch_up_entries: u64,
     pub log: LogConfig,
 }
 
@@ -47,6 +48,7 @@ impl Default for RaftConfig {
             election_max_ms: 300,
             max_entries_per_append: 64,
             snapshot_every: 1000,
+            catch_up_entries: 5000,
             log: LogConfig::default(),
         }
     }
@@ -443,7 +445,7 @@ impl<D: Disk> Raft<D> {
         self.save_snapshot(index, term, membership, data)?;
         self.log.truncate_before(
             index
-                .saturating_sub(self.config.snapshot_every)
+                .saturating_sub(self.config.catch_up_entries)
                 .saturating_sub(1),
         )
     }
@@ -559,7 +561,7 @@ impl<D: Disk> Raft<D> {
         if prev_term.is_none()
             && prev > 0
             && prev < self.snapshot_index
-            && self.snapshot_index - prev <= self.config.snapshot_every
+            && self.snapshot_index - prev <= self.config.catch_up_entries
         {
             prev_term = self
                 .log

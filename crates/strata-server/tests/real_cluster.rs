@@ -31,13 +31,29 @@ struct Slot {
     dir: PathBuf,
 }
 
-async fn start(slot: &Slot, peers: &[Member]) -> ClusterNode {
+async fn slots(dir: &Path, count: NodeId) -> Vec<Slot> {
+    let mut slots = Vec::new();
+    for id in 1..=count {
+        let client = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let peer = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        slots.push(Slot {
+            id,
+            client: client.local_addr().unwrap(),
+            peer: peer.local_addr().unwrap(),
+            dir: dir.join(format!("node-{id}")),
+        });
+    }
+    slots
+}
+
+async fn start(slot: &Slot, peers: &[Member], catch_up_entries: u64) -> ClusterNode {
     let config = ClusterConfig {
         id: slot.id,
         peers: peers.to_vec(),
         data_dir: slot.dir.clone(),
         raft: RaftConfig {
             snapshot_every: 50,
+            catch_up_entries,
             ..RaftConfig::default()
         },
         group_commit: true,
@@ -353,29 +369,11 @@ fn partitions_on_disk(dir: &Path) -> BTreeMap<u32, Vec<TopicRecord>> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn real_sockets_pass_the_same_checks() {
     let dir = tempfile::tempdir().unwrap();
-    let mut slots = Vec::new();
-    for id in 1..=4 {
-        let client = TcpListener::bind("127.0.0.1:0")
-            .await
-            .unwrap()
-            .local_addr()
-            .unwrap();
-        let peer = TcpListener::bind("127.0.0.1:0")
-            .await
-            .unwrap()
-            .local_addr()
-            .unwrap();
-        slots.push(Slot {
-            id,
-            client,
-            peer,
-            dir: dir.path().join(format!("node-{id}")),
-        });
-    }
+    let slots = slots(dir.path(), 4).await;
     let peers = members(&slots, &[1, 2, 3]);
     let mut nodes: BTreeMap<NodeId, ClusterNode> = BTreeMap::new();
     for slot in &slots {
-        nodes.insert(slot.id, start(slot, &peers).await);
+        nodes.insert(slot.id, start(slot, &peers, 50).await);
     }
     let addrs: BTreeMap<NodeId, String> =
         slots.iter().map(|s| (s.id, s.client.to_string())).collect();
@@ -395,7 +393,7 @@ async fn real_sockets_pass_the_same_checks() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     nodes.remove(&3).unwrap().stop().await.unwrap();
     tokio::time::sleep(Duration::from_secs(2)).await;
-    nodes.insert(3, start(&slots[2], &peers).await);
+    nodes.insert(3, start(&slots[2], &peers, 50).await);
     eventually("node 3 to install a snapshot", async || {
         status(&slots[2].client.to_string())
             .await
@@ -487,29 +485,11 @@ async fn real_sockets_pass_the_same_checks() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn restarted_follower_installs_snapshot_larger_than_four_mib() {
     let dir = tempfile::tempdir().unwrap();
-    let mut slots = Vec::new();
-    for id in 1..=3 {
-        let client = TcpListener::bind("127.0.0.1:0")
-            .await
-            .unwrap()
-            .local_addr()
-            .unwrap();
-        let peer = TcpListener::bind("127.0.0.1:0")
-            .await
-            .unwrap()
-            .local_addr()
-            .unwrap();
-        slots.push(Slot {
-            id,
-            client,
-            peer,
-            dir: dir.path().join(format!("node-{id}")),
-        });
-    }
+    let slots = slots(dir.path(), 3).await;
     let peers = members(&slots, &[1, 2, 3]);
     let mut nodes = Vec::new();
     for slot in &slots {
-        nodes.push(start(slot, &peers).await);
+        nodes.push(start(slot, &peers, 50).await);
     }
     let workload = Workload::new(slots.iter().map(|s| (s.id, s.client.to_string())).collect());
     let leader = wait_leader(&workload).await;
@@ -550,7 +530,7 @@ async fn restarted_follower_installs_snapshot_larger_than_four_mib() {
             .is_some_and(|s| s.snapshot_index >= target)
     })
     .await;
-    nodes.push(start(&slots[stopped], &peers).await);
+    nodes.push(start(&slots[stopped], &peers, 50).await);
     eventually(
         "the restarted follower to install the snapshot",
         async || {
@@ -584,5 +564,94 @@ async fn restarted_follower_installs_snapshot_larger_than_four_mib() {
         assert_eq!(offset, seq as u64);
         assert_eq!(record.key, [seq as u8]);
         assert_eq!(record.value, vec![seq as u8; 96 * 1024]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restarted_follower_catches_up_from_the_log_while_writes_continue() {
+    let window = RaftConfig::default().catch_up_entries;
+    let dir = tempfile::tempdir().unwrap();
+    let slots = slots(dir.path(), 3).await;
+    let peers = members(&slots, &[1, 2, 3]);
+    let mut nodes = Vec::new();
+    for slot in &slots {
+        nodes.push(start(slot, &peers, window).await);
+    }
+    let workload = Workload::new(slots.iter().map(|s| (s.id, s.client.to_string())).collect());
+    let leader = wait_leader(&workload).await;
+    let addr = slots[leader as usize - 1].client.to_string();
+    let mut broker = broker_client(&addr).unwrap();
+    let created = broker
+        .create_topic(CreateTopic {
+            name: "bulk".into(),
+            partitions: 1,
+            compact: false,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(created.ok && created.error.is_empty());
+    let clients = workload.spawn(3);
+    let stopped = (leader % 3) as usize;
+    nodes.remove(stopped).stop().await.unwrap();
+    let writers: Vec<_> = (0..8u8)
+        .map(|writer| {
+            let mut broker = broker.clone();
+            tokio::spawn(async move {
+                for _ in 0..window / 8 + 100 {
+                    let reply = broker
+                        .produce(Produce {
+                            topic: "bulk".into(),
+                            partition: Some(0),
+                            key: vec![writer],
+                            values: vec![vec![writer; 4096]],
+                        })
+                        .await
+                        .unwrap()
+                        .into_inner();
+                    assert!(reply.ok && reply.error.is_empty());
+                }
+            })
+        })
+        .collect();
+    for writer in writers {
+        writer.await.unwrap();
+    }
+    let target = status(&addr).await.unwrap().commit;
+    eventually("a snapshot past the catch-up window", async || {
+        status(&addr)
+            .await
+            .is_some_and(|s| s.snapshot_index >= target)
+    })
+    .await;
+    nodes.push(start(&slots[stopped], &peers, window).await);
+    let follower = slots[stopped].client.to_string();
+    eventually(
+        "the restarted follower to catch up while writes continue",
+        async || {
+            let Some(leader) = status(&addr).await else {
+                return false;
+            };
+            status(&follower)
+                .await
+                .is_some_and(|s| s.applied >= leader.commit)
+        },
+    )
+    .await;
+    let installed = status(&follower).await.unwrap().snapshots_installed;
+    workload.stop(clients).await;
+    assert_eq!(installed, 1);
+    eventually("all three state machines to converge", async || {
+        workload.converged(&[1, 2, 3]).await
+    })
+    .await;
+    let finals = workload.final_reads().await;
+    assert_eq!(workload.check(), Outcome::Ok);
+    assert_eq!(
+        lost_acknowledged_writes(&workload.history.lock().unwrap(), &finals),
+        0
+    );
+    for node in nodes {
+        node.stop().await.unwrap();
     }
 }

@@ -85,9 +85,13 @@ pub fn run_power_loss_with_faults(seed: u64, faults: DiskFaults) -> PowerLossRep
     let mut master = SplitMix64::new(seed);
     let clock = SimClock::default();
     let network = SimNetwork::new(master.next_u64(), clock.clone(), MAX_DELAY_MS);
+    let raft_seed = master.next_u64();
+    let draw = master.next_u64();
+    let snapshot_every = 20 + draw % 40;
     let raft_config = RaftConfig {
-        seed: master.next_u64(),
-        snapshot_every: 20 + master.next_u64() % 40,
+        seed: raft_seed,
+        snapshot_every,
+        catch_up_entries: (draw >> 32) % (4 * snapshot_every),
         ..RaftConfig::default()
     };
     let mut rng = SplitMix64::new(master.next_u64());

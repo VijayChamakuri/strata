@@ -215,6 +215,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
             data_dir: data_dir.into(),
             raft: RaftConfig {
                 log: config,
+                catch_up_entries: env_or("STRATA_CATCH_UP_ENTRIES", "5000").parse()?,
                 ..RaftConfig::default()
             },
             group_commit,

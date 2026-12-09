@@ -242,9 +242,13 @@ impl Simulation {
         let clock = SimClock::default();
         let network = SimNetwork::new(master.next_u64(), clock.clone(), MAX_DELAY_MS);
         network.set_faults(config.profile.network_faults());
+        let raft_seed = master.next_u64();
+        let draw = master.next_u64();
+        let snapshot_every = 20 + draw % 50;
         let raft_config = RaftConfig {
-            seed: master.next_u64(),
-            snapshot_every: 20 + master.next_u64() % 50,
+            seed: raft_seed,
+            snapshot_every,
+            catch_up_entries: (draw >> 32) % (4 * snapshot_every),
             ..RaftConfig::default()
         };
         let mut rng = SplitMix64::new(master.next_u64());
