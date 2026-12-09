@@ -1,4 +1,6 @@
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::time::Duration;
 
 use prometheus_client::encoding::EncodeLabelSet;
 use prometheus_client::encoding::text::encode;
@@ -33,6 +35,10 @@ pub struct Metrics {
     pub applied_index: Gauge,
     pub log_bytes: Gauge,
     pub snapshots: Counter,
+    pub snapshot_sends: Counter,
+    pub snapshot_ship_duration: Histogram,
+    pub snapshot_ship_max_seconds: Gauge<f64, AtomicU64>,
+    pub snapshot_ship_max_bytes: Gauge,
     pub leader_changes: Counter,
     pub proposals: Counter,
     pub fsync_duration: Histogram,
@@ -50,6 +56,10 @@ impl Metrics {
         let applied_index = Gauge::default();
         let log_bytes = Gauge::default();
         let snapshots = Counter::default();
+        let snapshot_sends = Counter::default();
+        let snapshot_ship_duration = latency_histogram();
+        let snapshot_ship_max_seconds = Gauge::default();
+        let snapshot_ship_max_bytes = Gauge::default();
         let leader_changes = Counter::default();
         let proposals = Counter::default();
         let fsync_duration = latency_histogram();
@@ -91,6 +101,26 @@ impl Metrics {
             snapshots.clone(),
         );
         registry.register(
+            "strata_install_snapshot_sends",
+            "InstallSnapshot RPC attempts",
+            snapshot_sends.clone(),
+        );
+        registry.register(
+            "strata_snapshot_ship_duration_seconds",
+            "Time spent building partition snapshots for transfer",
+            snapshot_ship_duration.clone(),
+        );
+        registry.register(
+            "strata_snapshot_ship_max_seconds",
+            "Longest time spent building one partition snapshot for transfer",
+            snapshot_ship_max_seconds.clone(),
+        );
+        registry.register(
+            "strata_snapshot_ship_max_bytes",
+            "Largest serialized state machine snapshot prepared for transfer",
+            snapshot_ship_max_bytes.clone(),
+        );
+        registry.register(
             "strata_leader_changes",
             "Observed leader changes",
             leader_changes.clone(),
@@ -125,6 +155,10 @@ impl Metrics {
             applied_index,
             log_bytes,
             snapshots,
+            snapshot_sends,
+            snapshot_ship_duration,
+            snapshot_ship_max_seconds,
+            snapshot_ship_max_bytes,
             leader_changes,
             proposals,
             fsync_duration,
@@ -137,6 +171,15 @@ impl Metrics {
         self.client_request_duration
             .get_or_create(&RpcLabels { rpc })
             .observe(seconds);
+    }
+
+    pub fn observe_ship(&self, duration: Duration, bytes: usize) {
+        let seconds = duration.as_secs_f64();
+        self.snapshot_ship_duration.observe(seconds);
+        self.snapshot_ship_max_seconds
+            .set(self.snapshot_ship_max_seconds.get().max(seconds));
+        self.snapshot_ship_max_bytes
+            .set(self.snapshot_ship_max_bytes.get().max(bytes as i64));
     }
 
     pub fn encode(&self) -> String {
@@ -195,4 +238,25 @@ async fn handle(mut stream: TcpStream, metrics: &Metrics) -> std::io::Result<()>
     );
     stream.write_all(response.as_bytes()).await?;
     stream.shutdown().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ship_metrics_retain_totals_and_independent_maxima() {
+        let metrics = Metrics::new();
+        metrics.observe_ship(Duration::from_millis(250), 512);
+        metrics.observe_ship(Duration::from_millis(125), 1024);
+        let encoded = metrics.encode();
+        for sample in [
+            "strata_snapshot_ship_duration_seconds_count 2",
+            "strata_snapshot_ship_duration_seconds_sum 0.375",
+            "strata_snapshot_ship_max_seconds 0.25",
+            "strata_snapshot_ship_max_bytes 1024",
+        ] {
+            assert!(encoded.lines().any(|line| line == sample));
+        }
+    }
 }

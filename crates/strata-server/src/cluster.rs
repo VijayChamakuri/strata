@@ -333,10 +333,19 @@ impl NodeLoop {
         for output in outputs {
             match output {
                 Output::Send { to, mut message } => {
-                    if let Some(RaftMessageKind::InstallSnapshot(install)) = &mut message.message {
+                    let snapshot_sends = if let Some(RaftMessageKind::InstallSnapshot(install)) =
+                        &mut message.message
+                    {
+                        let start = Instant::now();
                         install.data = self.machine.ship(&install.data)?;
-                    }
-                    self.network.send(to, message.encode_to_vec())
+                        self.metrics
+                            .observe_ship(start.elapsed(), install.data.len());
+                        Some(self.metrics.snapshot_sends.clone())
+                    } else {
+                        None
+                    };
+                    self.network
+                        .enqueue(to, message.encode_to_vec(), snapshot_sends);
                 }
                 Output::Apply { index, data } => {
                     let pending = self.proposed.remove(&index);

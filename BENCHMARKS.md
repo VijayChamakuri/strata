@@ -257,6 +257,8 @@ Every workload ran on commit `1506fb7` against a freshly wiped `/data/<system>` 
 
 #### Before the fix
 
+After the 42 ms floor was removed, Strata log-produce with 16 clients fell from [2,315.5 rec/s](results/m7/pre-fix/strata-log-produce-c16.json) to [59.7 rec/s](results/m7/strata-log-produce-c16.json).
+
 The initial M7 Linux run hit a ~42 ms latency floor on Strata (`kv-read` c=16 p50 42.02 ms, ~42 ms p99/p999 across KV and log-produce) because `TcpIncoming::from(listener)` in `strata-server` left `TCP_NODELAY` unset on accepted client and peer sockets, colliding with Linux's 40 ms delayed ACK timer ([details](seeds/m7/nodelay-missing-on-accepted-sockets.md), fixed in `d34dfba`; local Mac development check before/after in [results/m7/nodelay-check-mac.json](results/m7/nodelay-check-mac.json)); etcd's 7,024.8 ms recovery median reflected the old sequential recovery probe hitting etcd's 7 s forwarding timeout rather than etcd recovery.
 
 | workload | clients / rate | system | ops / rec in 60 s | rate (/s) | p50 / med (ms) | p99 / p90 (ms) | p999 / max (ms) | errors | JSON |
