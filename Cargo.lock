@@ -2229,10 +2229,13 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "strata-check",
+ "strata-core",
  "strata-proto",
  "strata-server",
  "thiserror",
  "tokio",
+ "tonic",
 ]
 
 [[package]]
