@@ -1,0 +1,369 @@
+{
+  "arch": "aarch64",
+  "checker": {
+    "ok": 423,
+    "unknown": 0,
+    "unknown_seeds": [],
+    "violation": 77
+  },
+  "command": [
+    "target/release/examples/run_seeds",
+    "--profile",
+    "faults",
+    "--from",
+    "0",
+    "--count",
+    "500",
+    "--millis",
+    "10000",
+    "--out",
+    "results/m5/injected-read-faults-0-499.json"
+  ],
+  "commits_accepted": 0,
+  "commits_rejected": 0,
+  "compactions": 0,
+  "cpu": "Apple M2",
+  "crashes": 1809,
+  "duplicates_suppressed": 641,
+  "first_leader_virtual_ms": {
+    "max": 2186,
+    "median": 211,
+    "min": 159,
+    "p99": 1651,
+    "runs_measured": 500
+  },
+  "git_dirty": false,
+  "git_sha": "993e4cb9a9faa457301ad1aef08120cfeaabd463",
+  "group_generations": 0,
+  "injected": [
+    "injected-read-without-quorum"
+  ],
+  "install_snapshots_sent": 46854,
+  "membership_changes": 0,
+  "messages_dropped": 171791,
+  "messages_duplicated": 16503,
+  "ops_completed": 419285,
+  "ops_failed": 74947,
+  "ops_indeterminate": 3108,
+  "os": "macos",
+  "partitions": 1580,
+  "profile": "faults",
+  "records_fetched": 0,
+  "records_produced": 0,
+  "runs": 500,
+  "seed_count": 500,
+  "seed_from": 0,
+  "snapshots": 8461,
+  "violation_count": 77,
+  "violations": [
+    {
+      "message": "seed 11 profile faults: linearizability: key a at 10000 ms",
+      "seed": 11
+    },
+    {
+      "message": "seed 15 profile faults: linearizability: key a at 10000 ms",
+      "seed": 15
+    },
+    {
+      "message": "seed 35 profile faults: linearizability: key b at 10000 ms",
+      "seed": 35
+    },
+    {
+      "message": "seed 36 profile faults: linearizability: key a at 10000 ms",
+      "seed": 36
+    },
+    {
+      "message": "seed 45 profile faults: linearizability: key c at 10000 ms",
+      "seed": 45
+    },
+    {
+      "message": "seed 52 profile faults: linearizability: key a at 10000 ms",
+      "seed": 52
+    },
+    {
+      "message": "seed 68 profile faults: linearizability: key a at 10000 ms",
+      "seed": 68
+    },
+    {
+      "message": "seed 69 profile faults: linearizability: key a at 10000 ms",
+      "seed": 69
+    },
+    {
+      "message": "seed 80 profile faults: linearizability: key a at 10000 ms",
+      "seed": 80
+    },
+    {
+      "message": "seed 81 profile faults: linearizability: key a at 10000 ms",
+      "seed": 81
+    },
+    {
+      "message": "seed 86 profile faults: linearizability: key a at 10000 ms",
+      "seed": 86
+    },
+    {
+      "message": "seed 90 profile faults: linearizability: key c at 10000 ms",
+      "seed": 90
+    },
+    {
+      "message": "seed 92 profile faults: linearizability: key a at 10000 ms",
+      "seed": 92
+    },
+    {
+      "message": "seed 95 profile faults: linearizability: key a at 10000 ms",
+      "seed": 95
+    },
+    {
+      "message": "seed 99 profile faults: linearizability: key c at 10000 ms",
+      "seed": 99
+    },
+    {
+      "message": "seed 100 profile faults: linearizability: key a at 10000 ms",
+      "seed": 100
+    },
+    {
+      "message": "seed 104 profile faults: linearizability: key a at 10000 ms",
+      "seed": 104
+    },
+    {
+      "message": "seed 114 profile faults: linearizability: key a at 10000 ms",
+      "seed": 114
+    },
+    {
+      "message": "seed 121 profile faults: linearizability: key a at 10000 ms",
+      "seed": 121
+    },
+    {
+      "message": "seed 127 profile faults: linearizability: key a at 10000 ms",
+      "seed": 127
+    },
+    {
+      "message": "seed 131 profile faults: linearizability: key a at 10000 ms",
+      "seed": 131
+    },
+    {
+      "message": "seed 141 profile faults: linearizability: key b at 10000 ms",
+      "seed": 141
+    },
+    {
+      "message": "seed 142 profile faults: linearizability: key c at 10000 ms",
+      "seed": 142
+    },
+    {
+      "message": "seed 148 profile faults: linearizability: key a at 10000 ms",
+      "seed": 148
+    },
+    {
+      "message": "seed 152 profile faults: linearizability: key a at 10000 ms",
+      "seed": 152
+    },
+    {
+      "message": "seed 158 profile faults: linearizability: key a at 10000 ms",
+      "seed": 158
+    },
+    {
+      "message": "seed 162 profile faults: linearizability: key b at 10000 ms",
+      "seed": 162
+    },
+    {
+      "message": "seed 165 profile faults: linearizability: key c at 10000 ms",
+      "seed": 165
+    },
+    {
+      "message": "seed 169 profile faults: linearizability: key a at 10000 ms",
+      "seed": 169
+    },
+    {
+      "message": "seed 175 profile faults: linearizability: key a at 10000 ms",
+      "seed": 175
+    },
+    {
+      "message": "seed 178 profile faults: linearizability: key a at 10000 ms",
+      "seed": 178
+    },
+    {
+      "message": "seed 192 profile faults: linearizability: key a at 10000 ms",
+      "seed": 192
+    },
+    {
+      "message": "seed 198 profile faults: linearizability: key a at 10000 ms",
+      "seed": 198
+    },
+    {
+      "message": "seed 214 profile faults: linearizability: key a at 10000 ms",
+      "seed": 214
+    },
+    {
+      "message": "seed 217 profile faults: linearizability: key c at 10000 ms",
+      "seed": 217
+    },
+    {
+      "message": "seed 223 profile faults: linearizability: key a at 10000 ms",
+      "seed": 223
+    },
+    {
+      "message": "seed 226 profile faults: linearizability: key a at 10000 ms",
+      "seed": 226
+    },
+    {
+      "message": "seed 229 profile faults: linearizability: key a at 10000 ms",
+      "seed": 229
+    },
+    {
+      "message": "seed 248 profile faults: linearizability: key a at 10000 ms",
+      "seed": 248
+    },
+    {
+      "message": "seed 250 profile faults: linearizability: key a at 10000 ms",
+      "seed": 250
+    },
+    {
+      "message": "seed 258 profile faults: linearizability: key b at 10000 ms",
+      "seed": 258
+    },
+    {
+      "message": "seed 260 profile faults: linearizability: key a at 10000 ms",
+      "seed": 260
+    },
+    {
+      "message": "seed 264 profile faults: linearizability: key a at 10000 ms",
+      "seed": 264
+    },
+    {
+      "message": "seed 275 profile faults: linearizability: key c at 10000 ms",
+      "seed": 275
+    },
+    {
+      "message": "seed 295 profile faults: linearizability: key a at 10000 ms",
+      "seed": 295
+    },
+    {
+      "message": "seed 306 profile faults: linearizability: key a at 10000 ms",
+      "seed": 306
+    },
+    {
+      "message": "seed 309 profile faults: linearizability: key a at 10000 ms",
+      "seed": 309
+    },
+    {
+      "message": "seed 317 profile faults: linearizability: key a at 10000 ms",
+      "seed": 317
+    },
+    {
+      "message": "seed 345 profile faults: linearizability: key a at 10000 ms",
+      "seed": 345
+    },
+    {
+      "message": "seed 348 profile faults: linearizability: key a at 10000 ms",
+      "seed": 348
+    },
+    {
+      "message": "seed 350 profile faults: linearizability: key b at 10000 ms",
+      "seed": 350
+    },
+    {
+      "message": "seed 354 profile faults: linearizability: key c at 10000 ms",
+      "seed": 354
+    },
+    {
+      "message": "seed 363 profile faults: linearizability: key a at 10000 ms",
+      "seed": 363
+    },
+    {
+      "message": "seed 370 profile faults: linearizability: key a at 10000 ms",
+      "seed": 370
+    },
+    {
+      "message": "seed 376 profile faults: linearizability: key a at 10000 ms",
+      "seed": 376
+    },
+    {
+      "message": "seed 379 profile faults: linearizability: key a at 10000 ms",
+      "seed": 379
+    },
+    {
+      "message": "seed 380 profile faults: linearizability: key b at 10000 ms",
+      "seed": 380
+    },
+    {
+      "message": "seed 383 profile faults: linearizability: key c at 10000 ms",
+      "seed": 383
+    },
+    {
+      "message": "seed 389 profile faults: linearizability: key b at 10000 ms",
+      "seed": 389
+    },
+    {
+      "message": "seed 391 profile faults: linearizability: key c at 10000 ms",
+      "seed": 391
+    },
+    {
+      "message": "seed 398 profile faults: linearizability: key a at 10000 ms",
+      "seed": 398
+    },
+    {
+      "message": "seed 399 profile faults: linearizability: key a at 10000 ms",
+      "seed": 399
+    },
+    {
+      "message": "seed 403 profile faults: linearizability: key a at 10000 ms",
+      "seed": 403
+    },
+    {
+      "message": "seed 417 profile faults: linearizability: key a at 10000 ms",
+      "seed": 417
+    },
+    {
+      "message": "seed 423 profile faults: linearizability: key a at 10000 ms",
+      "seed": 423
+    },
+    {
+      "message": "seed 443 profile faults: linearizability: key a at 10000 ms",
+      "seed": 443
+    },
+    {
+      "message": "seed 450 profile faults: linearizability: key a at 10000 ms",
+      "seed": 450
+    },
+    {
+      "message": "seed 452 profile faults: linearizability: key a at 10000 ms",
+      "seed": 452
+    },
+    {
+      "message": "seed 455 profile faults: linearizability: key c at 10000 ms",
+      "seed": 455
+    },
+    {
+      "message": "seed 457 profile faults: linearizability: key b at 10000 ms",
+      "seed": 457
+    },
+    {
+      "message": "seed 458 profile faults: linearizability: key a at 10000 ms",
+      "seed": 458
+    },
+    {
+      "message": "seed 460 profile faults: linearizability: key c at 10000 ms",
+      "seed": 460
+    },
+    {
+      "message": "seed 466 profile faults: linearizability: key a at 10000 ms",
+      "seed": 466
+    },
+    {
+      "message": "seed 470 profile faults: linearizability: key a at 10000 ms",
+      "seed": 470
+    },
+    {
+      "message": "seed 475 profile faults: linearizability: key a at 10000 ms",
+      "seed": 475
+    },
+    {
+      "message": "seed 477 profile faults: linearizability: key a at 10000 ms",
+      "seed": 477
+    },
+    {
+      "message": "seed 486 profile faults: linearizability: key a at 10000 ms",
+      "seed": 486
+    }
+  ],
+  "virtual_millis_per_run": 10000
+}
