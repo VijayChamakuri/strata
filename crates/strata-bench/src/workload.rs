@@ -269,10 +269,6 @@ pub async fn run_log_consume<D: LogDriver>(
     let end = warmup + measure;
     let inflight: Arc<Mutex<HashMap<u64, (Instant, bool)>>> = Arc::new(Mutex::new(HashMap::new()));
     let done = Arc::new(AtomicBool::new(false));
-    let produced = Arc::new(AtomicU64::new(0));
-    let produce_errors = Arc::new(AtomicU64::new(0));
-    let produce_error_kinds: Arc<Mutex<BTreeMap<String, u64>>> =
-        Arc::new(Mutex::new(BTreeMap::new()));
 
     let mut consumers = Vec::with_capacity(partitions as usize);
     for partition in 0..partitions {
@@ -334,71 +330,68 @@ pub async fn run_log_consume<D: LogDriver>(
 
     let rate = rate_per_s.max(1);
     let interval_ns = 1_000_000_000u64 / rate;
-    let max_in_flight = Arc::new(tokio::sync::Semaphore::new(64));
-    let mut seq = 0u64;
-    let mut producer_handles = Vec::new();
-    while start.elapsed() < end {
-        let target = Duration::from_nanos(seq.saturating_mul(interval_ns));
-        if let Some(wait) = target.checked_sub(start.elapsed()) {
-            tokio::time::sleep(wait).await;
-        }
-        if start.elapsed() >= end {
-            break;
-        }
-        let Ok(permit) = Arc::clone(&max_in_flight).acquire_owned().await else {
-            break;
-        };
-        seq += 1;
-        let my_seq = seq;
-        let partition = (my_seq % u64::from(partitions)) as u32;
-        let measured = start.elapsed() >= warmup;
-        let sent_at = Instant::now();
-        inflight.lock().await.insert(my_seq, (sent_at, measured));
+    let next = Arc::new(AtomicU64::new(0));
+    let mut producers = Vec::new();
+    for _ in 0..64 {
         let driver = driver.clone();
-        let topic = topic.to_string();
-        let produced = Arc::clone(&produced);
-        let produce_errors = Arc::clone(&produce_errors);
-        let produce_error_kinds = Arc::clone(&produce_error_kinds);
-        let inflight = Arc::clone(&inflight);
-        producer_handles.push(tokio::spawn(async move {
-            let _permit = permit;
-            let mut payload = vec![b'c'; value_len];
-            payload[..8].copy_from_slice(&my_seq.to_le_bytes());
-            let key = my_seq.to_le_bytes().to_vec();
-            match driver.produce(&topic, partition, key, payload).await {
-                Ok(_) => {
-                    if measured {
-                        produced.fetch_add(1, Ordering::Relaxed);
-                    }
+        let topic = topic.to_owned();
+        let next = next.clone();
+        let inflight = inflight.clone();
+        producers.push(tokio::spawn(async move {
+            let mut produced = 0;
+            let mut errors = BTreeMap::new();
+            loop {
+                let slot = next.fetch_add(1, Ordering::Relaxed);
+                let target = Duration::from_nanos(slot.saturating_mul(interval_ns));
+                if target >= end {
+                    break;
                 }
-                Err(kind) => {
-                    inflight.lock().await.remove(&my_seq);
-                    if measured {
-                        produce_errors.fetch_add(1, Ordering::Relaxed);
-                        *produce_error_kinds
-                            .lock()
-                            .await
-                            .entry(format!("produce:{kind}"))
-                            .or_insert(0) += 1;
+                if let Some(wait) = target.checked_sub(start.elapsed()) {
+                    tokio::time::sleep(wait).await;
+                }
+                let sent_at = Instant::now();
+                let elapsed = sent_at.duration_since(start);
+                if elapsed >= end {
+                    break;
+                }
+                let seq = slot + 1;
+                let measured = elapsed >= warmup;
+                inflight.lock().await.insert(seq, (sent_at, measured));
+                let partition = (seq % u64::from(partitions)) as u32;
+                let key = seq.to_le_bytes();
+                let mut payload = vec![b'c'; value_len];
+                payload[..8].copy_from_slice(&key);
+                match driver
+                    .produce(&topic, partition, key.to_vec(), payload)
+                    .await
+                {
+                    Ok(_) => produced += u64::from(measured),
+                    Err(kind) => {
+                        inflight.lock().await.remove(&seq);
+                        if measured {
+                            *errors.entry(format!("produce:{kind}")).or_insert(0u64) += 1;
+                        }
                     }
                 }
             }
+            (produced, errors)
         }));
-        if producer_handles.len() >= 1024 {
-            for handle in producer_handles.drain(..512) {
-                let _ = handle.await;
-            }
+    }
+    let mut produced = 0;
+    let mut errors_by_kind = BTreeMap::new();
+    for task in producers {
+        let (count, kinds) = task.await.map_err(|e| e.to_string())?;
+        produced += count;
+        for (kind, count) in kinds {
+            *errors_by_kind.entry(kind).or_insert(0) += count;
         }
     }
-    for handle in producer_handles {
-        let _ = handle.await;
-    }
+    let produce_errors = errors_by_kind.values().sum();
     done.store(true, Ordering::Release);
 
     let mut total_hist = new_histogram();
     let mut total_consumed = 0u64;
     let mut total_consume_errors = 0u64;
-    let mut errors_by_kind = produce_error_kinds.lock().await.clone();
     for task in consumers {
         let (hist, consumed, errors, kinds) = task.await.map_err(|e| e.to_string())?;
         let _ = total_hist.add(&hist);
@@ -411,9 +404,9 @@ pub async fn run_log_consume<D: LogDriver>(
     let measure_secs = measure.as_secs_f64().max(1e-6);
     Ok(ConsumeResult {
         target_rate_per_s: rate,
-        produced: produced.load(Ordering::Relaxed),
+        produced,
         consumed: total_consumed,
-        produce_errors: produce_errors.load(Ordering::Relaxed),
+        produce_errors,
         consume_errors: total_consume_errors,
         errors_by_kind,
         records_per_s: total_consumed as f64 / measure_secs,
