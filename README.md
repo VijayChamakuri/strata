@@ -29,7 +29,21 @@ flowchart LR
     api --> obs
 ```
 
-Status: M6: Kubernetes operator, kind e2e, Chaos Mesh, metrics and tracing.
+Status: M7: Linux benchmarks vs etcd and Redpanda, TLA+ spec, 1,000,000-seed run.
+
+## Results (Linux, AWS `i4i.xlarge`)
+
+3-node cluster + 1 client in AWS `us-east-2` (local NVMe `ext4`, fsync on every commit, 60 s measured after 10 s warm-up; full tables, commands and raw JSON in [BENCHMARKS.md](BENCHMARKS.md) and [benchmark-fairness.md](docs/design/benchmark-fairness.md)):
+
+| workload | Strata | etcd `v3.7.4` | Redpanda `v26.3.1` |
+|----------|--------|---------------|--------------------|
+| `kv-write` (256 B, 64c) | 13,076.9 ops/s (p99 42.66 ms) | 32,112.6 ops/s (p99 4.54 ms) | — |
+| `kv-read` (256 B, 64c, linearizable) | 17,886.4 ops/s (p99 41.47 ms) | 58,985.6 ops/s (p99 1.83 ms) | — |
+| `log-produce` (1 KiB, 3p, 16c / 64c) | 2,315.5 / 366.9 rec/s (p99 42.24 / 224.38 ms) | — | 19,251.0 / 50,804.5 rec/s (p99 1.20 / 3.07 ms) |
+| `log-consume` (1 KiB, 1,000/s) | 894.6 rec/s (p50 2.64 / p99 418.30 ms) | — | 975.3 rec/s (p50 0.75 / p99 81.28 ms) |
+| `recovery` (20 leader kills, 16c) | 250.6 ms med (max 356.7 ms) | 7,024.8 ms med (default 1 s election / 7 s fwd) | — |
+
+Verification: 1,000,000 simulated seeds with 0 violations (`results/m7/seeds-*.json`); 10,000 power-loss runs / 1,721,340 acknowledged writes with 0 lost (`results/m7/power-loss-0-9999.json`); TLA+ TLC checked 1,510,105 distinct states (10,132,723 generated) with 0 errors (`scripts/tlc.sh`). Strata loses to etcd and Redpanda on throughput and tail latency (single Raft group, missing `TCP_NODELAY`, synchronous snapshots).
 
 ## Quickstart
 
@@ -100,6 +114,8 @@ docker compose up -d
 
 ## Docs
 
+- [Benchmarks](BENCHMARKS.md)
+- [Benchmark fairness](docs/design/benchmark-fairness.md)
 - [Blueprint](docs/design/blueprint.md)
 - [Architecture decisions](docs/adr/)
 - [Failure modes](docs/design/failure-modes.md)

@@ -1,6 +1,6 @@
 # Benchmarks
 
-These are macOS development checks on an Apple M2 MacBook Air. They are not comparable to Linux results and do not belong in any README results table. Each row is copied by hand from the JSON file named in it, which also holds the git SHA, OS and raw per-append latency samples.
+M1–M6 host benchmarks are macOS development checks on an Apple M2 MacBook Air; they stay in their own labeled sections and are not comparable to Linux results. Simulator runs use virtual time and are machine-independent. M7 holds the Linux cloud benchmarks against etcd and Redpanda on identical AWS hardware. Each row is copied from the JSON file named in it, which holds the command, git SHA, environment, settings and raw measurements.
 
 ## M1: single-node append (`Log<FsDisk>`)
 
@@ -196,3 +196,103 @@ scripts/chaos.sh all --out results/m6/chaos-kind-mac.json
 ```
 
 The first measured chaos run, on commit `3a3e2cb`, found a real bug in `strata-server`'s `TcpNetwork`: under `network-delay` (100 ms egress delay, 200 ms RTT), only 452 ops completed with 109 failed writes and recovery stalls of 57,851.2–299,033.0 ms because an unbounded per-peer channel drained RPCs serially slower than the 50 ms heartbeat rate and used a 200 ms connect timeout ([details](seeds/m6/chaos-network-delay-serial-peer-send.md); pre-fix JSON kept in [results/m6/pre-fix/chaos-kind-mac.json](results/m6/pre-fix/chaos-kind-mac.json)). After commit `ae43b1a`, `network-delay` completed 4,237 ops with 0 failed writes and 201.3 ms median recovery.
+
+## M7: Linux benchmarks vs etcd and Redpanda, TLA+ spec, million-seed run
+
+### Linux cloud benchmarks (AWS `i4i.xlarge`, `us-east-2`)
+
+Four `i4i.xlarge` instances (3 servers + 1 client; Intel Xeon 8375C, 4 vCPU, 32 GiB RAM, 1×937 GB local NVMe SSD formatted `ext4` with `noatime`, Ubuntu 24.04, kernel `7.0.0-1021-aws`) in one AWS `us-east-2` cluster placement group. All three systems ran as plain Linux processes, one at a time, driven by the same harness (`crates/strata-bench`), with 10 s warm-up and 60 s measured. Full fairness settings and versions are in [benchmark-fairness.md](docs/design/benchmark-fairness.md) and [ADR 0009](docs/adr/0009-benchmarks-and-tla.md):
+
+- **Strata**: `STRATA_FSYNC=always`, `STRATA_GROUP_COMMIT=on`, `STRATA_METRICS_ADDR=off`, tracing off; linearizable reads via read-index quorum heartbeats.
+- **etcd `v3.7.4`**: default fsync-per-commit, default linearizable reads (`serializable=false`).
+- **Redpanda `v26.3.1`**: `write_caching_default=false` (verified via `rpk cluster config get`), `acks=all` (`-1`), replication factor 3, 3 partitions, compression off.
+
+#### KV workloads (`kv-write`, `kv-read`, 256 B values)
+
+| workload | clients | system | ops in 60 s | ops/s | p50 (ms) | p99 (ms) | p999 (ms) | errors | JSON |
+|----------|--------:|--------|------------:|------:|---------:|---------:|----------:|-------:|------|
+| `kv-write` | 1 | Strata | 76,823 | 1,280.4 | 0.72 | 0.93 | 10.84 | 0 | [results/m7/strata-kv-write-c1.json](results/m7/strata-kv-write-c1.json) |
+| `kv-write` | 1 | etcd `v3.7.4` | 106,848 | 1,780.8 | 0.57 | 0.82 | 1.49 | 0 | [results/m7/etcd-kv-write-c1.json](results/m7/etcd-kv-write-c1.json) |
+| `kv-write` | 16 | Strata | 230,312 | 3,838.5 | 1.29 | 41.95 | 42.37 | 0 | [results/m7/strata-kv-write-c16.json](results/m7/strata-kv-write-c16.json) |
+| `kv-write` | 16 | etcd `v3.7.4` | 903,612 | 15,060.2 | 1.05 | 2.41 | 3.81 | 0 | [results/m7/etcd-kv-write-c16.json](results/m7/etcd-kv-write-c16.json) |
+| `kv-write` | 64 | Strata | 784,612 | 13,076.9 | 2.19 | 42.66 | 48.00 | 0 | [results/m7/strata-kv-write-c64.json](results/m7/strata-kv-write-c64.json) |
+| `kv-write` | 64 | etcd `v3.7.4` | 1,926,757 | 32,112.6 | 1.95 | 4.54 | 6.12 | 0 | [results/m7/etcd-kv-write-c64.json](results/m7/etcd-kv-write-c64.json) |
+| `kv-read` | 16 | Strata | 22,928 | 382.1 | 42.02 | 42.21 | 42.27 | 0 | [results/m7/strata-kv-read-c16.json](results/m7/strata-kv-read-c16.json) |
+| `kv-read` | 16 | etcd `v3.7.4` | 1,245,102 | 20,751.7 | 0.76 | 1.19 | 1.88 | 0 | [results/m7/etcd-kv-read-c16.json](results/m7/etcd-kv-read-c16.json) |
+| `kv-read` | 64 | Strata | 1,073,184 | 17,886.4 | 2.85 | 41.47 | 43.90 | 0 | [results/m7/strata-kv-read-c64.json](results/m7/strata-kv-read-c64.json) |
+| `kv-read` | 64 | etcd `v3.7.4` | 3,539,137 | 58,985.6 | 1.07 | 1.83 | 3.16 | 0 | [results/m7/etcd-kv-read-c64.json](results/m7/etcd-kv-read-c64.json) |
+
+#### Log workloads (`log-produce`, `log-consume`, 1 KiB records, 3 partitions)
+
+| workload | clients / rate | system | records in 60 s | rec/s | p50 (ms) | p99 (ms) | p999 (ms) | errors | JSON |
+|----------|---------------:|--------|----------------:|------:|---------:|---------:|----------:|-------:|------|
+| `log-produce` | 1 | Strata | 58,351 | 972.5 | 0.76 | 2.45 | 41.15 | 668 | [results/m7/strata-log-produce-c1.json](results/m7/strata-log-produce-c1.json) |
+| `log-produce` | 1 | Redpanda `v26.3.1` | 182,847 | 3,047.4 | 0.27 | 0.53 | 3.12 | 0 | [results/m7/redpanda-log-produce-c1.json](results/m7/redpanda-log-produce-c1.json) |
+| `log-produce` | 16 | Strata | 138,931 | 2,315.5 | 1.41 | 42.24 | 483.58 | 5,740 | [results/m7/strata-log-produce-c16.json](results/m7/strata-log-produce-c16.json) |
+| `log-produce` | 16 | Redpanda `v26.3.1` | 1,155,061 | 19,251.0 | 0.81 | 1.20 | 3.06 | 0 | [results/m7/redpanda-log-produce-c16.json](results/m7/redpanda-log-produce-c16.json) |
+| `log-produce` (first run) | 64 | Strata | 0 | 0.0 | — | — | — | 767 | [results/m7/pre-rerun/strata-log-produce-c64.json](results/m7/pre-rerun/strata-log-produce-c64.json) |
+| `log-produce` (fresh dir) | 64 | Strata | 22,016 | 366.9 | 178.56 | 224.38 | 232.45 | 0 | [results/m7/strata-log-produce-c64.json](results/m7/strata-log-produce-c64.json) |
+| `log-produce` | 64 | Redpanda `v26.3.1` | 3,048,271 | 50,804.5 | 1.22 | 3.07 | 3.73 | 0 | [results/m7/redpanda-log-produce-c64.json](results/m7/redpanda-log-produce-c64.json) |
+| `log-consume` | 1,000/s | Strata | 53,675 | 894.6 | 2.64 | 418.30 | 745.47 | 6,324 prod / 1,259 cons | [results/m7/strata-log-consume.json](results/m7/strata-log-consume.json) |
+| `log-consume` | 1,000/s | Redpanda `v26.3.1` | 58,517 | 975.3 | 0.75 | 81.28 | 133.50 | 1,483 prod / 0 cons | [results/m7/redpanda-log-consume.json](results/m7/redpanda-log-consume.json) |
+
+#### Leader-kill recovery (`recovery`, 20 SIGKILLs under 16-client `kv-write` load, 256 B values)
+
+| system | kills | background ops / errors | min (ms) | median (ms) | p90 (ms) | max (ms) | JSON |
+|--------|------:|------------------------:|---------:|------------:|---------:|---------:|------|
+| Strata | 20 | 162,762 / 4,725 | 168.7 | 250.6 | 319.7 | 356.7 | [results/m7/strata-recovery.json](results/m7/strata-recovery.json) |
+| etcd `v3.7.4` | 20 | 901,485 / 0 | 7,022.3 | 7,024.8 | 7,026.8 | 7,027.4 | [results/m7/etcd-recovery.json](results/m7/etcd-recovery.json) |
+
+Commands:
+
+```sh
+scripts/m7-cost.sh
+STRATA_M7_MAX_USD=8 scripts/m7-cloud.sh
+```
+
+Each JSON file's `command` field records the exact `strata-bench` invocation. Findings (losses stated plainly):
+
+- **KV (Strata vs etcd)**: Strata loses to etcd across all `kv-write` and `kv-read` concurrency levels. At 64 clients, etcd reaches 32,112.6 vs 13,076.9 writes/s (2.46×) and 58,985.6 vs 17,886.4 linearizable reads/s (3.30×), with much tighter tail latency (p99 4.54 ms vs 42.66 ms on writes; 1.83 ms vs 41.47 ms on reads). Strata's 16-client `kv-read` collapsed to 382.1 ops/s with 42.02 ms p50 (40.70–42.34 ms range), and `kv-write` c16/c64 and `kv-read` c64 show a ~42 ms p99 band — the signature of Linux's 40 ms TCP delayed-ACK timer on peer/client sockets without `TCP_NODELAY`.
+- **Log (Strata vs Redpanda)**: Strata loses to Redpanda on every log workload. Redpanda delivers 3,047.4 / 19,251.0 / 50,804.5 rec/s at 1 / 16 / 64 producers with 0 errors and 0.53–3.07 ms p99, vs Strata's 972.5 / 2,315.5 / 366.9 rec/s. Strata hit errors at c1 (668) and c16 (5,740), and failed on its first c64 run (0 records, 767 errors, kept in [results/m7/pre-rerun/strata-log-produce-c64.json](results/m7/pre-rerun/strata-log-produce-c64.json)) because cumulative topic records from `prod-c1` and `prod-c16` exceeded Strata's documented 4 MiB unchunked `InstallSnapshot` limit; one rerun on a freshly wiped `/data/strata` ([results/m7/strata-log-produce-c64.json](results/m7/strata-log-produce-c64.json)) ran with 0 errors at 366.9 rec/s and 178.56 ms p50. Strata replicates all 3 partitions through a single Raft group on one `NodeLoop` thread that synchronously snapshots and fsyncs every 1,000 entries, whereas Redpanda runs Seastar with one Raft group per partition across 3 brokers. On `log-consume` (1,000 rec/s target), Redpanda achieves 975.3 rec/s with 0.75 ms p50 / 81.28 ms p99 (1,483 produce errors, 0 consume errors) vs Strata's 894.6 rec/s with 2.64 ms p50 / 418.30 ms p99 (6,324 produce errors, 1,259 consume errors).
+- **Recovery (Strata vs etcd)**: Strata recovers faster under default timeouts — 250.6 ms median (168.7–356.7 ms) with a 150–300 ms election timeout vs etcd's 7,024.8 ms median (7,022.3–7,027.4 ms). The etcd figure reflects etcd's default 1,000 ms election timeout plus its `5s + 2 * electionTimeout = 7s` server-side forwarding timeout on a surviving follower when `strata-bench`'s sequential post-kill probe hits that follower before the new election completes; during the 20 kills etcd still completed 901,485 background writes with 0 errors vs Strata's 162,762 ops with 4,725 errors.
+
+### TLA+ model checking (`spec/StrataRaft.tla`)
+
+Exhaustive BFS with `tla2tools.jar v1.8.0` on `spec/StrataRaft.cfg` (3 servers, `Values = {v1}`, `MaxTerm = 3`, `MaxLogLen = 3`, one joint-consensus membership change, `SYMMETRY Permutations(Servers)`):
+
+| states generated | distinct states | max depth | duration | invariants checked | errors |
+|-----------------:|----------------:|----------:|---------:|-------------------|-------:|
+| 10,132,723 | 1,510,105 | 19 | 3m 31s | `ElectionSafety`, `LogMatching`, `LeaderCompleteness`, `StateMachineSafety`, `ReadLinearizability` | 0 |
+
+```sh
+scripts/tlc.sh
+```
+
+### Million-seed simulator run (virtual time)
+
+1,000,000 seeds not used by earlier milestones (`100000` upward, 10,000 virtual ms per run) run in parallel on the Mac; virtual time makes every run deterministic and machine-independent.
+
+| profile | seeds | runs | violations | checker ok / violation / unknown | crashes | partitions | membership changes | ops completed / indeterminate / failed | JSON |
+|---------|-------|-----:|-----------:|----------------------------------|--------:|-----------:|-------------------:|---------------------------------------:|------|
+| `faults` | 100000-499999 | 400,000 | 0 | 400,000 / 0 / 0 | 1,400,259 | 1,275,058 | 0 | 186,255,514 / 2,941,585 / 55,687,091 | [100k](results/m7/seeds-faults-100000-199999.json), [200k](results/m7/seeds-faults-200000-299999.json), [300k](results/m7/seeds-faults-300000-399999.json), [400k](results/m7/seeds-faults-400000-499999.json) |
+| `membership` | 100000-399999 | 300,000 | 0 | 300,000 / 0 / 0 | 1,043,186 | 955,812 | 1,088,746 | 135,117,712 / 2,636,826 / 44,328,796 | [100k](results/m7/seeds-membership-100000-199999.json), [200k](results/m7/seeds-membership-200000-299999.json), [300k](results/m7/seeds-membership-300000-399999.json) |
+| `topics` | 100000-399999 | 300,000 | 0 | 299,990 / 0 / 10 | 1,055,489 | 955,459 | 0 | 140,084,983 / 2,165,082 / 42,120,269 | [100k](results/m7/seeds-topics-100000-149999.json), [150k](results/m7/seeds-topics-150000-199999.json), [200k](results/m7/seeds-topics-200000-249999.json), [250k](results/m7/seeds-topics-250000-299999.json), [300k](results/m7/seeds-topics-300000-349999.json), [350k](results/m7/seeds-topics-350000-399999.json) |
+| **total** | — | **1,000,000** | **0** | **999,990 / 0 / 10** | **3,498,934** | **3,186,329** | **1,088,746** | **461,458,209 / 7,743,493 / 142,136,156** | 13 files in `results/m7/` |
+
+In the 300,000 `topics` runs, 60,327,821 records were produced, 34,513,067 fetched, 6,021,456 offset commits accepted, 4,262,160 rejected, compaction ran 27,367,783 times, and groups moved through 9,704,597 generations. The 10 `topics` checker `unknown` seeds (`102359`, `137936`, `148947`, `162912`, `184686`, `226623`, `234516`, `257024`, `267417`, `350371`) each had 17–23 indeterminate rejected `CommitOffset` entries on one partition offset key that exhausted `strata-check`'s default 10,000,000-step DFS budget; all 10 were investigated and confirmed linearizable (0 bugs found).
+
+```sh
+cargo run -p strata-sim --release --example run_seeds -- --profile faults --from 100000 --count 100000 --millis 10000 --out results/m7/seeds-faults-100000-199999.json
+```
+
+### Simulated power-loss durability (`N = 10,000`, virtual time)
+
+Dedicated run with `torn_writes=true` and `fsync_lies=false`: each seed exercises single-node power cuts plus a simultaneous full-cluster power loss and verifies every acknowledged write survives recovery.
+
+| seeds | runs | power losses (full-cluster) | acknowledged writes | acknowledged writes lost | recovery errors | violations | JSON |
+|-------|-----:|----------------------------:|--------------------:|-------------------------:|----------------:|-----------:|------|
+| 0-9999 | 10,000 | 67,735 (10,000) | 1,721,340 | 0 | 0 | 0 | [results/m7/power-loss-0-9999.json](results/m7/power-loss-0-9999.json) |
+
+```sh
+cargo run -p strata-sim --release --example power_loss -- --from 0 --count 10000 --out results/m7/power-loss-0-9999.json
+```
