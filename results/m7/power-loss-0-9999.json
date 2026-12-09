@@ -1,0 +1,29 @@
+{
+  "acknowledged_writes": 1721340,
+  "acknowledged_writes_lost": 0,
+  "arch": "aarch64",
+  "command": [
+    "target/release/examples/power_loss",
+    "--from",
+    "0",
+    "--count",
+    "10000",
+    "--out",
+    "results/m7/power-loss-0-9999.json"
+  ],
+  "cpu": "Apple M2",
+  "fsync_lies": false,
+  "full_cluster_power_losses": 10000,
+  "git_dirty": false,
+  "git_sha": "ae54057ed47dee61a4a1b2e76eaf34045bbec74a",
+  "injected": [],
+  "os": "macos",
+  "power_losses": 67735,
+  "recovery_errors": 0,
+  "runs": 10000,
+  "seed_count": 10000,
+  "seed_from": 0,
+  "torn_writes": true,
+  "violation_count": 0,
+  "violations": []
+}
