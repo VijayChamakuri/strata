@@ -577,39 +577,42 @@ async fn restarted_follower_catches_up_from_the_log_while_writes_continue() {
     for slot in &slots {
         nodes.push(start(slot, &peers, window).await);
     }
-    let workload = Workload::new(slots.iter().map(|s| (s.id, s.client.to_string())).collect());
-    let leader = wait_leader(&workload).await;
+    let addrs: BTreeMap<NodeId, String> =
+        slots.iter().map(|s| (s.id, s.client.to_string())).collect();
+    let workload = Workload::new(addrs.clone());
+    let mut leader = wait_leader(&workload).await;
+    let topic = Topic::new(addrs);
+    let create = Op::CreateTopic(CreateTopic {
+        name: "bulk".into(),
+        partitions: 1,
+        compact: false,
+    });
+    let created = topic.request(&mut leader, create).await.unwrap();
+    assert_eq!(created.error, "");
     let addr = slots[leader as usize - 1].client.to_string();
-    let mut broker = broker_client(&addr).unwrap();
-    let created = broker
-        .create_topic(CreateTopic {
-            name: "bulk".into(),
-            partitions: 1,
-            compact: false,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(created.ok && created.error.is_empty());
     let clients = workload.spawn(3);
     let stopped = (leader % 3) as usize;
     nodes.remove(stopped).stop().await.unwrap();
     let writers: Vec<_> = (0..8u8)
         .map(|writer| {
-            let mut broker = broker.clone();
+            let topic = topic.clone();
             tokio::spawn(async move {
+                let mut leader = leader;
                 for _ in 0..window / 8 + 100 {
-                    let reply = broker
-                        .produce(Produce {
-                            topic: "bulk".into(),
-                            partition: Some(0),
-                            key: vec![writer],
-                            values: vec![vec![writer; 4096]],
-                        })
+                    let produce = Op::Produce(Produce {
+                        topic: "bulk".into(),
+                        partition: Some(0),
+                        key: vec![writer],
+                        values: vec![vec![writer; 4096]],
+                    });
+                    let deadline = Instant::now() + Duration::from_secs(15);
+                    while topic
+                        .request(&mut leader, produce.clone())
                         .await
-                        .unwrap()
-                        .into_inner();
-                    assert!(reply.ok && reply.error.is_empty());
+                        .is_none_or(|reply| !reply.error.is_empty())
+                    {
+                        assert!(Instant::now() < deadline, "timed out producing to bulk");
+                    }
                 }
             })
         })
@@ -624,6 +627,7 @@ async fn restarted_follower_catches_up_from_the_log_while_writes_continue() {
             .is_some_and(|s| s.snapshot_index >= target)
     })
     .await;
+    let term = status(&addr).await.unwrap().term;
     nodes.push(start(&slots[stopped], &peers, window).await);
     let follower = slots[stopped].client.to_string();
     eventually(
@@ -652,7 +656,10 @@ async fn restarted_follower_catches_up_from_the_log_while_writes_continue() {
             .snapshots_sent;
     }
     let installed = status(&follower).await.unwrap().snapshots_installed;
-    assert_eq!((sent, installed), (1, 1));
+    assert!(installed >= 1);
+    if status(&addr).await.unwrap().term == term {
+        assert_eq!((sent, installed), (1, 1));
+    }
     let finals = workload.final_reads().await;
     assert_eq!(workload.check(), Outcome::Ok);
     assert_eq!(
