@@ -56,7 +56,7 @@ impl TcpNetwork {
             let from = self.id;
             self.runtime.spawn(async move {
                 while let Some(message) = rx.recv().await {
-                    let _ = client.send(PeerMessage { from, message }).await;
+                    let _ = client.send(PeerMessage { from, message, to }).await;
                 }
             });
             self.outbound.insert(to, tx);
@@ -87,6 +87,9 @@ pub struct PeerService {
 impl Peer for PeerService {
     async fn send(&self, request: Request<PeerMessage>) -> Result<Response<PeerAck>, Status> {
         let message = request.into_inner();
+        if message.to != 0 && message.to != self.id {
+            return Ok(Response::new(PeerAck {}));
+        }
         let envelope = Envelope {
             from: message.from,
             to: self.id,

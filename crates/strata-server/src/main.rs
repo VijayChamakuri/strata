@@ -2,12 +2,16 @@
 
 use std::env;
 use std::error::Error;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use strata_log::{FsyncPolicy, Log, LogConfig};
 use strata_proto::v1::{
     CommitOffset, CreateTopic, Fetch, FetchOffset, GetRequest, JoinGroup, LeaveGroup, Member,
-    MembershipRequest, Produce, PutRequest, Reply,
+    MembershipRequest, Produce, PutRequest, Reply, StatusRequest,
 };
 use strata_raft::RaftConfig;
 use strata_server::{ClusterConfig, ClusterNode, FsDisk, Tracing, broker_client, cluster_client};
@@ -83,13 +87,83 @@ async fn metrics_listener(node_id: u64) -> Result<Option<TcpListener>, Box<dyn E
     Ok(Some(TcpListener::bind(addr).await?))
 }
 
+fn peer_to_client_addr(peer_addr: &str) -> Option<String> {
+    let (host, _) = peer_addr.rsplit_once(':')?;
+    Some(format!("{host}:7101"))
+}
+
+async fn resolve_auto_node_id(data_dir: &str, peers: &[Member]) -> Result<u64, Box<dyn Error>> {
+    let dir = Path::new(data_dir);
+    let id_path = dir.join("node-id");
+    if let Ok(raw) = fs::read_to_string(&id_path) {
+        return Ok(raw.trim().parse()?);
+    }
+    let pod = env::var("STRATA_POD_NAME")
+        .map_err(|_| "STRATA_POD_NAME is required when STRATA_NODE_ID=auto")?;
+    let ordinal: u64 = pod
+        .rsplit_once('-')
+        .ok_or("STRATA_POD_NAME must end with -<ordinal>")?
+        .1
+        .parse()?;
+    let bootstrap_id = ordinal + 1;
+    let mut probes = Vec::new();
+    if let Ok(svc) = env::var("STRATA_CLIENT_SERVICE")
+        && !svc.is_empty()
+    {
+        probes.push(svc);
+    }
+    for peer in peers {
+        if peer.id != bootstrap_id
+            && let Some(addr) = peer_to_client_addr(&peer.addr)
+        {
+            probes.push(addr);
+        }
+    }
+    let mut max_id = peers.iter().map(|m| m.id).max().unwrap_or(0);
+    let mut cluster_exists = false;
+    for attempt in 0..3 {
+        for addr in &probes {
+            let Ok(mut client) = cluster_client(addr) else {
+                continue;
+            };
+            let Ok(response) = client.status(StatusRequest {}).await else {
+                continue;
+            };
+            let status = response.into_inner();
+            max_id = max_id.max(status.node_id);
+            if let Some(membership) = status.committed_membership {
+                for m in membership.voters.iter().chain(&membership.old_voters) {
+                    max_id = max_id.max(m.id);
+                }
+            }
+            if status.commit > 0 {
+                cluster_exists = true;
+            }
+        }
+        if cluster_exists || attempt == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let in_bootstrap = peers.iter().any(|m| m.id == bootstrap_id);
+    // An empty disk in a live cluster must pick a fresh id instead of claiming an old voter identity.
+    let node_id = if (!cluster_exists && in_bootstrap) || (!in_bootstrap && bootstrap_id > max_id) {
+        bootstrap_id
+    } else {
+        ((max_id / 100) + 1) * 100 + bootstrap_id
+    };
+    fs::create_dir_all(dir)?;
+    let tmp = dir.join("node-id.tmp");
+    let mut file = File::create(&tmp)?;
+    writeln!(file, "{node_id}")?;
+    file.sync_all()?;
+    fs::rename(&tmp, &id_path)?;
+    File::open(dir)?.sync_all()?;
+    Ok(node_id)
+}
+
 async fn serve() -> Result<(), Box<dyn Error>> {
     let addr = env_or("STRATA_CLIENT_ADDR", DEFAULT_CLIENT_ADDR);
-    let node_id = match env::var("STRATA_NODE_ID") {
-        Ok(raw) => raw.parse()?,
-        Err(_) => DEFAULT_NODE_ID,
-    };
-    let _tracing = Tracing::init(node_id)?;
     let data_dir = env_or("STRATA_DATA_DIR", DEFAULT_DATA_DIR);
     let fsync: FsyncPolicy = env_or("STRATA_FSYNC", "always").parse()?;
     let group_commit = match env_or("STRATA_GROUP_COMMIT", "on").as_str() {
@@ -108,6 +182,12 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         .filter(|peers| !peers.is_empty())
     {
         let peers = parse_members(&peers)?;
+        let node_id = match env::var("STRATA_NODE_ID") {
+            Ok(raw) if raw == "auto" => resolve_auto_node_id(&data_dir, &peers).await?,
+            Ok(raw) => raw.parse()?,
+            Err(_) => DEFAULT_NODE_ID,
+        };
+        let _tracing = Tracing::init(node_id)?;
         let own = peers
             .iter()
             .find(|m| m.id == node_id)
@@ -148,6 +228,11 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         node.wait().await?;
         return Ok(());
     }
+    let node_id = match env::var("STRATA_NODE_ID") {
+        Ok(raw) => raw.parse()?,
+        Err(_) => DEFAULT_NODE_ID,
+    };
+    let _tracing = Tracing::init(node_id)?;
     let log = Log::open(FsDisk::open(&data_dir)?, config)?;
     let listener = TcpListener::bind(&addr).await?;
     eprintln!(
