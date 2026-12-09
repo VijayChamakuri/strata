@@ -1,0 +1,29 @@
+[package]
+name = "strata-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+bytes.workspace = true
+crc32c.workspace = true
+hdrhistogram.workspace = true
+prost.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+strata-core.workspace = true
+strata-proto.workspace = true
+tokio = { workspace = true, features = ["process"] }
+tonic.workspace = true
+tonic-prost.workspace = true
+
+[build-dependencies]
+protoc-bin-vendored.workspace = true
+tonic-prost-build.workspace = true
+
+[dev-dependencies]
+strata-log.workspace = true
+strata-raft.workspace = true
+strata-server.workspace = true
+tempfile.workspace = true

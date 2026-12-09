@@ -11,6 +11,7 @@ members = [
     "crates/strata-raft",
     "crates/strata-server",
     "crates/strata-operator",
+    "crates/strata-bench",
 ]
 
 [workspace.package]
@@ -48,3 +49,5 @@ schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 futures-util = "0.3.34"
 thiserror = "2.0.21"
+hdrhistogram = { version = "7.6.0", default-features = false }
+bytes = "1.12.2"
