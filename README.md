@@ -110,6 +110,7 @@ docker compose up -d
 
 ## Limits
 
+- `STRATA_CLIENT_TOKEN` enables a shared bearer token on the client gRPC listener. Use a private or TLS-protected network because Strata serves plaintext gRPC.
 - Snapshot transfers require memory for a complete snapshot on both peers.
 - A follower more than `STRATA_CATCH_UP_ENTRIES` (default 5,000) log entries behind receives every partition record in its snapshot. A new leader does not keep the old leader's pinned entries, so a leader change during the transfer can cost the follower another snapshot ([local check](results/m8/log-path-check.json)).
 - A follower installs a snapshot on its node loop, so installing a large one can stall it past the election timeout and trigger elections on small machines; there is no PreVote yet.

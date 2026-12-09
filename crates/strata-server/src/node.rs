@@ -11,11 +11,12 @@ use strata_proto::v1::{
     AppendRequest, AppendResponse, HealthRequest, HealthResponse, ReadRequest, ReadResponse, Record,
 };
 use tokio::net::TcpListener;
+use tonic::service::interceptor::InterceptorLayer;
 use tonic::transport::{Channel, Server};
 use tonic::{Request, Response, Status};
 
-use crate::FsDisk;
 use crate::transport::tcp_incoming;
+use crate::{ClientToken, FsDisk};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -76,8 +77,20 @@ pub async fn serve(
     node_id: NodeId,
     log: Log<FsDisk>,
 ) -> Result<(), tonic::transport::Error> {
+    serve_with_client_token(listener, node_id, log, ClientToken::default()).await
+}
+
+pub async fn serve_with_client_token(
+    listener: TcpListener,
+    node_id: NodeId,
+    log: Log<FsDisk>,
+    token: ClientToken,
+) -> Result<(), tonic::transport::Error> {
     let log = Arc::new(Mutex::new(log));
     Server::builder()
+        .layer(InterceptorLayer::new(move |request| {
+            token.authorize(request)
+        }))
         .add_service(NodeServer::new(NodeService { node_id }))
         .add_service(LogServer::new(LogService { log }))
         .serve_with_incoming(tcp_incoming(listener))
@@ -92,12 +105,12 @@ async fn channel(addr: &str) -> Result<Channel, Box<dyn Error>> {
 }
 
 pub async fn health(addr: &str) -> Result<HealthResponse, Box<dyn Error>> {
-    let mut client = NodeClient::new(channel(addr).await?);
+    let mut client = NodeClient::with_interceptor(channel(addr).await?, ClientToken::from_env()?);
     Ok(client.health(HealthRequest {}).await?.into_inner())
 }
 
 pub async fn append(addr: &str, value: Vec<u8>) -> Result<u64, Box<dyn Error>> {
-    let mut client = LogClient::new(channel(addr).await?);
+    let mut client = LogClient::with_interceptor(channel(addr).await?, ClientToken::from_env()?);
     Ok(client
         .append(AppendRequest { value })
         .await?
@@ -110,7 +123,7 @@ pub async fn read(
     from_offset: u64,
     max_records: u32,
 ) -> Result<Vec<Record>, Box<dyn Error>> {
-    let mut client = LogClient::new(channel(addr).await?);
+    let mut client = LogClient::with_interceptor(channel(addr).await?, ClientToken::from_env()?);
     let request = ReadRequest {
         from_offset,
         max_records,

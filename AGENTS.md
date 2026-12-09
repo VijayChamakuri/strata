@@ -34,6 +34,8 @@ docker compose up -d
 
 Cluster mode: `strata serve` with `STRATA_PEERS` (`1=127.0.0.1:7111,2=127.0.0.1:7112,3=127.0.0.1:7113`), optional `STRATA_PEER_ADDR`, `STRATA_METRICS_ADDR` (9201-9203), optional `OTEL_EXPORTER_OTLP_ENDPOINT` (off by default); clients use `strata kv put|get`, `strata members`, `strata topic create`, `strata produce` and `strata consume`; `STRATA_GROUP_COMMIT` (on or off) sets group commit, `STRATA_CATCH_UP_ENTRIES` (default 5000) the log entries always kept behind each snapshot and `STRATA_MAX_PINNED_ENTRIES` (default 1000000) the most kept for a follower installing one. Compose uses ADR 0001 ports (client 7101-7103, peer 7111-7113, metrics 9201-9203, Prometheus 9093, Grafana 3500; Tempo internal only). Tests bind `127.0.0.1:0`.
 
+`STRATA_CLIENT_TOKEN` enables bearer authentication on the client gRPC listener. The CLI reads the same variable. Peer RPCs and metrics bind separately.
+
 The toolchain is pinned in `rust-toolchain.toml`. `protoc` is vendored; no system install is needed. Fuzzing alone uses the pinned `nightly-2026-11-20` with cargo-fuzz 0.13.2 (`rustup toolchain install nightly-2026-11-20 --profile minimal`, `cargo install cargo-fuzz --version 0.13.2 --locked`); `fuzz/` is outside the workspace.
 
 `.github/workflows/nightly.yml` runs 20,000 seeds per profile every night from a date-derived start seed and uploads failing seeds with replay commands. It never pushes: commit each failing seed as a regression test with its `seeds/mX/SEED.md`.

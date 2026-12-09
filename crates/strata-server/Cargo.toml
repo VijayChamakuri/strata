@@ -27,6 +27,7 @@ strata-core.workspace = true
 strata-log.workspace = true
 strata-proto.workspace = true
 strata-raft.workspace = true
+subtle = "2.6.1"
 tokio.workspace = true
 tonic.workspace = true
 

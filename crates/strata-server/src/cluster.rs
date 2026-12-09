@@ -32,6 +32,7 @@ use strata_raft::{Input, Output, Raft, RaftConfig, Role};
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
+use tonic::service::interceptor::{InterceptedService, InterceptorLayer};
 use tonic::transport::{Channel, Endpoint, Server};
 use tonic::{Request, Response, Status};
 
@@ -39,7 +40,7 @@ use crate::metrics::{self, Metrics};
 use crate::node::NodeService;
 use crate::snapshot::{SnapshotFiles, probe_message};
 use crate::transport::{PeerService, TcpNetwork, tcp_incoming};
-use crate::{FsDisk, SystemClock};
+use crate::{ClientToken, FsDisk, SystemClock};
 
 const TICK_MS: u64 = 10;
 
@@ -607,6 +608,22 @@ impl ClusterNode {
         peer: TcpListener,
         metrics_listener: Option<TcpListener>,
     ) -> io::Result<Self> {
+        Self::start_with_client_token(
+            config,
+            client,
+            peer,
+            metrics_listener,
+            ClientToken::default(),
+        )
+    }
+
+    pub fn start_with_client_token(
+        config: ClusterConfig,
+        client: TcpListener,
+        peer: TcpListener,
+        metrics_listener: Option<TcpListener>,
+        token: ClientToken,
+    ) -> io::Result<Self> {
         let voters = if config.peers.iter().any(|m| m.id == config.id) {
             config.peers.clone()
         } else {
@@ -656,6 +673,9 @@ impl ClusterNode {
             metrics: metrics.clone(),
         };
         let client_server = Server::builder()
+            .layer(InterceptorLayer::new(move |request| {
+                token.authorize(request)
+            }))
             .add_service(NodeServer::new(NodeService { node_id: config.id }))
             .add_service(ClusterServer::new(api.clone()))
             .add_service(BrokerServer::new(api))
@@ -725,4 +745,22 @@ pub fn client(addr: &str) -> Result<ClusterClient<Channel>, Box<dyn Error>> {
 
 pub fn broker_client(addr: &str) -> Result<BrokerClient<Channel>, Box<dyn Error>> {
     Ok(BrokerClient::new(channel(addr)?))
+}
+
+pub fn client_from_env(
+    addr: &str,
+) -> Result<ClusterClient<InterceptedService<Channel, ClientToken>>, Box<dyn Error>> {
+    Ok(ClusterClient::with_interceptor(
+        channel(addr)?,
+        ClientToken::from_env()?,
+    ))
+}
+
+pub fn broker_client_from_env(
+    addr: &str,
+) -> Result<BrokerClient<InterceptedService<Channel, ClientToken>>, Box<dyn Error>> {
+    Ok(BrokerClient::with_interceptor(
+        channel(addr)?,
+        ClientToken::from_env()?,
+    ))
 }

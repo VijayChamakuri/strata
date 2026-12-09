@@ -2317,6 +2317,7 @@ dependencies = [
  "strata-raftlog-log",
  "strata-raftlog-proto",
  "strata-raftlog-raft",
+ "subtle",
  "tempfile",
  "tokio",
  "tonic",
