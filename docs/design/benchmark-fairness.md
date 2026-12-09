@@ -29,6 +29,7 @@ All workloads run 10 seconds of warm-up followed by 60 seconds measured, once pe
 - `log-produce` (Strata, Redpanda): 1 KiB uncompressed records, majority acks, 3 partitions, at 1, 16 and 64 concurrent producers.
 - `log-consume` (Strata, Redpanda): end-to-end produce-to-consume latency at a fixed produce rate (1,000 records/s, 1 KiB records, 3 partitions), measured with monotonic timestamps inside the single harness process (no cross-host clock skew).
 - `recovery` (Strata, etcd): SIGKILL the current leader process 20 times under 16-client `kv-write` load (256-byte values); measure from kill invocation to the first committed write on the new leader (min, median, p90, max), restarting the killed node after each recovery.
+- Every Strata log run also records each node's Raft term, leader flag and installed-snapshot count at the start and end of the run (`result.raft_nodes`), so leader changes during the run are visible in its JSON.
 
 ## Known architectural differences
 

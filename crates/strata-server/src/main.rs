@@ -14,7 +14,10 @@ use strata_proto::v1::{
     MembershipRequest, Produce, PutRequest, Reply, StatusRequest,
 };
 use strata_raft::RaftConfig;
-use strata_server::{ClusterConfig, ClusterNode, FsDisk, Tracing, broker_client, cluster_client};
+use strata_server::{
+    ClientToken, ClusterConfig, ClusterNode, FsDisk, Tracing,
+    broker_client_from_env as broker_client, cluster_client_from_env as cluster_client,
+};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -163,6 +166,7 @@ async fn resolve_auto_node_id(data_dir: &str, peers: &[Member]) -> Result<u64, B
 }
 
 async fn serve() -> Result<(), Box<dyn Error>> {
+    let token = ClientToken::from_env()?;
     let addr = env_or("STRATA_CLIENT_ADDR", DEFAULT_CLIENT_ADDR);
     let data_dir = env_or("STRATA_DATA_DIR", DEFAULT_DATA_DIR);
     let fsync: FsyncPolicy = env_or("STRATA_FSYNC", "always").parse()?;
@@ -215,11 +219,13 @@ async fn serve() -> Result<(), Box<dyn Error>> {
             data_dir: data_dir.into(),
             raft: RaftConfig {
                 log: config,
+                catch_up_entries: env_or("STRATA_CATCH_UP_ENTRIES", "5000").parse()?,
+                max_pinned_entries: env_or("STRATA_MAX_PINNED_ENTRIES", "1000000").parse()?,
                 ..RaftConfig::default()
             },
             group_commit,
         };
-        let node = ClusterNode::start(config, client, peer, metrics)?;
+        let node = ClusterNode::start_with_client_token(config, client, peer, metrics, token)?;
         let stop = node.stopper();
         tokio::spawn(async move {
             shutdown_signal().await;
@@ -239,7 +245,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         "strata node {node_id} serving on {} with data in {data_dir}",
         listener.local_addr()?
     );
-    strata_server::serve(listener, node_id, log).await?;
+    strata_server::serve_with_client_token(listener, node_id, log, token).await?;
     Ok(())
 }
 

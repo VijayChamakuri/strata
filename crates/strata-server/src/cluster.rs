@@ -25,20 +25,22 @@ use strata_proto::v1::peer_server::PeerServer;
 use strata_proto::v1::raft_message::Message as RaftMessageKind;
 use strata_proto::v1::{
     Command, CommitOffset, CreateTopic, Fetch, FetchOffset, GetRequest, GetResponse, Heartbeat,
-    JoinGroup, LeaveGroup, Member, MembershipRequest, MembershipResponse, Produce, Put, PutRequest,
-    PutResponse, RaftMessage, Reply, StatusRequest, StatusResponse,
+    InstallSnapshot, JoinGroup, LeaveGroup, Member, MembershipRequest, MembershipResponse, Produce,
+    Put, PutRequest, PutResponse, RaftMessage, Reply, StatusRequest, StatusResponse,
 };
 use strata_raft::{Input, Output, Raft, RaftConfig, Role};
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
+use tonic::service::interceptor::{InterceptedService, InterceptorLayer};
 use tonic::transport::{Channel, Endpoint, Server};
 use tonic::{Request, Response, Status};
 
 use crate::metrics::{self, Metrics};
 use crate::node::NodeService;
+use crate::snapshot::{SnapshotFiles, probe_message};
 use crate::transport::{PeerService, TcpNetwork, tcp_incoming};
-use crate::{FsDisk, SystemClock};
+use crate::{ClientToken, FsDisk, SystemClock};
 
 const TICK_MS: u64 = 10;
 
@@ -60,6 +62,8 @@ pub enum Event {
     Read(Query, Context),
     Change(Vec<Member>, oneshot::Sender<MembershipResponse>),
     Status(oneshot::Sender<StatusResponse>),
+    SnapshotProbe(InstallSnapshot, oneshot::Sender<bool>),
+    Install(InstallSnapshot),
 }
 
 fn refused(leader_hint: u64) -> Reply {
@@ -146,6 +150,8 @@ struct NodeLoop {
     metrics: Arc<Metrics>,
     last_leader: Option<NodeId>,
     snapshot_every: u64,
+    heartbeat: Duration,
+    snapshot_files: Arc<SnapshotFiles>,
     applied: u64,
     opened: bool,
     snapshots_installed: u64,
@@ -198,6 +204,7 @@ impl NodeLoop {
                 })?;
                 self.metrics.snapshots.inc();
                 self.machine.compact(unix_ms())?;
+                self.snapshot_files = Arc::new(SnapshotFiles::capture(&self.machine)?);
             }
         }
     }
@@ -235,6 +242,22 @@ impl NodeLoop {
     fn handle(&mut self, event: Event) -> io::Result<()> {
         match event {
             Event::Wake | Event::Stop => {}
+            Event::SnapshotProbe(header, reply) => {
+                self.step(Input::Message {
+                    from: header.leader_id,
+                    message: probe_message(&header),
+                })?;
+                let _ =
+                    reply.send(self.raft.term() == header.term && self.applied < header.last_index);
+            }
+            Event::Install(snapshot) => {
+                self.step(Input::Message {
+                    from: snapshot.leader_id,
+                    message: RaftMessage {
+                        message: Some(RaftMessageKind::InstallSnapshot(snapshot)),
+                    },
+                })?;
+            }
             Event::Propose(command, waiter, cx) => {
                 let command = Command {
                     now_ms: unix_ms(),
@@ -281,6 +304,7 @@ impl NodeLoop {
                     committed_membership_index: index,
                     state: self.machine.state(),
                     snapshots_installed: self.snapshots_installed,
+                    snapshots_sent: self.metrics.snapshot_sends.get(),
                 });
             }
         }
@@ -332,11 +356,18 @@ impl NodeLoop {
         let tracer = global::tracer("strata");
         for output in outputs {
             match output {
-                Output::Send { to, mut message } => {
-                    if let Some(RaftMessageKind::InstallSnapshot(install)) = &mut message.message {
-                        install.data = self.machine.ship(&install.data)?;
+                Output::Send { to, message } => {
+                    if let Some(RaftMessageKind::InstallSnapshot(install)) = message.message {
+                        self.network.snapshot(
+                            to,
+                            install,
+                            self.snapshot_files.clone(),
+                            self.metrics.clone(),
+                            self.heartbeat,
+                        );
+                    } else {
+                        self.network.send(to, message.encode_to_vec());
                     }
-                    self.network.send(to, message.encode_to_vec())
                 }
                 Output::Apply { index, data } => {
                     let pending = self.proposed.remove(&index);
@@ -358,6 +389,7 @@ impl NodeLoop {
                 }
                 Output::Restore { index, data } => {
                     self.machine.restore(&data)?;
+                    self.snapshot_files = Arc::new(SnapshotFiles::capture(&self.machine)?);
                     self.applied = index;
                     if self.opened {
                         self.snapshots_installed += 1;
@@ -576,6 +608,22 @@ impl ClusterNode {
         peer: TcpListener,
         metrics_listener: Option<TcpListener>,
     ) -> io::Result<Self> {
+        Self::start_with_client_token(
+            config,
+            client,
+            peer,
+            metrics_listener,
+            ClientToken::default(),
+        )
+    }
+
+    pub fn start_with_client_token(
+        config: ClusterConfig,
+        client: TcpListener,
+        peer: TcpListener,
+        metrics_listener: Option<TcpListener>,
+        token: ClientToken,
+    ) -> io::Result<Self> {
         let voters = if config.peers.iter().any(|m| m.id == config.id) {
             config.peers.clone()
         } else {
@@ -602,6 +650,8 @@ impl ClusterNode {
             metrics: metrics.clone(),
             last_leader: None,
             snapshot_every: config.raft.snapshot_every,
+            heartbeat: Duration::from_millis(config.raft.heartbeat_ms),
+            snapshot_files: Arc::default(),
             applied: 0,
             opened: false,
             snapshots_installed: 0,
@@ -623,6 +673,9 @@ impl ClusterNode {
             metrics: metrics.clone(),
         };
         let client_server = Server::builder()
+            .layer(InterceptorLayer::new(move |request| {
+                token.authorize(request)
+            }))
             .add_service(NodeServer::new(NodeService { node_id: config.id }))
             .add_service(ClusterServer::new(api.clone()))
             .add_service(BrokerServer::new(api))
@@ -692,4 +745,22 @@ pub fn client(addr: &str) -> Result<ClusterClient<Channel>, Box<dyn Error>> {
 
 pub fn broker_client(addr: &str) -> Result<BrokerClient<Channel>, Box<dyn Error>> {
     Ok(BrokerClient::new(channel(addr)?))
+}
+
+pub fn client_from_env(
+    addr: &str,
+) -> Result<ClusterClient<InterceptedService<Channel, ClientToken>>, Box<dyn Error>> {
+    Ok(ClusterClient::with_interceptor(
+        channel(addr)?,
+        ClientToken::from_env()?,
+    ))
+}
+
+pub fn broker_client_from_env(
+    addr: &str,
+) -> Result<BrokerClient<InterceptedService<Channel, ClientToken>>, Box<dyn Error>> {
+    Ok(BrokerClient::with_interceptor(
+        channel(addr)?,
+        ClientToken::from_env()?,
+    ))
 }

@@ -6,9 +6,9 @@
     "--system",
     "strata",
     "--endpoints",
-    "10.70.1.124:7101,10.70.1.188:7101,10.70.1.228:7101",
+    "10.70.1.9:7101,10.70.1.56:7101,10.70.1.48:7101",
     "--system-version",
-    "1506fb79691e62a2434d8c758ef432c5b2962500",
+    "0fe54139a9b85e5dccc79ef4d142d16e7bd43958",
     "--fsync-setting",
     "always (group_commit=on)",
     "--settings",
@@ -39,13 +39,13 @@
   "cpu": "Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz",
   "disk": "1x937GB local NVMe ext4 (noatime)",
   "endpoints": [
-    "10.70.1.124:7101",
-    "10.70.1.188:7101",
-    "10.70.1.228:7101"
+    "10.70.1.9:7101",
+    "10.70.1.56:7101",
+    "10.70.1.48:7101"
   ],
   "fsync_setting": "always (group_commit=on)",
   "git_dirty": false,
-  "git_sha": "1506fb79691e62a2434d8c758ef432c5b2962500",
+  "git_sha": "0fe54139a9b85e5dccc79ef4d142d16e7bd43958",
   "instance_type": "i4i.xlarge",
   "kernel": "7.0.0-1021-aws",
   "measure_s": 60,
@@ -56,14 +56,56 @@
     "errors": 0,
     "errors_by_kind": {},
     "latency_ms": {
-      "max": 283.647,
-      "min": 252.672,
-      "p50": 268.287,
-      "p99": 280.319,
-      "p999": 283.391
+      "max": 15.631,
+      "min": 0.708,
+      "p50": 1.425,
+      "p99": 2.771,
+      "p999": 3.611
     },
-    "ops": 3584,
-    "ops_per_s": 59.733333333333334
+    "ops": 657220,
+    "ops_per_s": 10953.666666666666,
+    "raft_nodes": {
+      "end": [
+        {
+          "endpoint": "10.70.1.9:7101",
+          "leader": true,
+          "snapshots_installed": 0,
+          "term": 4
+        },
+        {
+          "endpoint": "10.70.1.56:7101",
+          "leader": false,
+          "snapshots_installed": 0,
+          "term": 4
+        },
+        {
+          "endpoint": "10.70.1.48:7101",
+          "leader": false,
+          "snapshots_installed": 0,
+          "term": 4
+        }
+      ],
+      "start": [
+        {
+          "endpoint": "10.70.1.9:7101",
+          "leader": true,
+          "snapshots_installed": 0,
+          "term": 4
+        },
+        {
+          "endpoint": "10.70.1.56:7101",
+          "leader": false,
+          "snapshots_installed": 0,
+          "term": 4
+        },
+        {
+          "endpoint": "10.70.1.48:7101",
+          "leader": false,
+          "snapshots_installed": 0,
+          "term": 4
+        }
+      ]
+    }
   },
   "settings": {
     "fsync": "always",
@@ -73,7 +115,7 @@
     "tracing": "off"
   },
   "system": "strata",
-  "system_version": "1506fb79691e62a2434d8c758ef432c5b2962500",
+  "system_version": "0fe54139a9b85e5dccc79ef4d142d16e7bd43958",
   "value_bytes": 1024,
   "warmup_s": 10,
   "workload": "log-produce"

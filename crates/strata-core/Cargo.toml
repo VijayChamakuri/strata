@@ -1,5 +1,12 @@
 [package]
-name = "strata-core"
+name = "strata-raftlog-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Clock, disk, and network interfaces for deterministic distributed systems"
+keywords = ["deterministic", "distributed-systems"]
+
+[lib]
+name = "strata_core"

@@ -7,3 +7,5 @@ seeds
 docs
 fuzz
 *.log
+
+deploy

@@ -1,8 +1,15 @@
 [package]
-name = "strata-sim"
+name = "strata-raftlog-sim"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Seed-replayable fault simulator for a Raft-replicated log and KV store"
+keywords = ["simulation", "fault-injection", "raft"]
+
+[lib]
+name = "strata_sim"
 
 [dependencies]
 prost.workspace = true

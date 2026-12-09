@@ -5,6 +5,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 CLUSTER_NAME="${STRATA_KIND_CLUSTER:-strata-dev}"
 KIND_IMAGE="${STRATA_KIND_IMAGE:-kindest/node:v1.37.0}"
+UPGRADE_FROM="${STRATA_UPGRADE_FROM:-}"
 MODE="${1:-all}"
 shift || true
 OUT=""
@@ -16,6 +17,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 ORIG_CMD=("scripts/e2e.sh" "$MODE")
+if [[ -n "$UPGRADE_FROM" ]]; then
+  ORIG_CMD=("STRATA_UPGRADE_FROM=$UPGRADE_FROM" "${ORIG_CMD[@]}")
+fi
 if [[ -n "$OUT" ]]; then
   ORIG_CMD+=("--out" "$OUT")
 fi
@@ -144,10 +148,16 @@ run_replace() {
 }
 
 echo "==> building container images" >&2
-docker build -t strata:v1 . >&2
-docker tag strata:v1 strata:v2
+docker build -t strata:v2 . >&2
+if [[ -n "$UPGRADE_FROM" ]]; then
+  git archive "$UPGRADE_FROM" | docker build -t strata:v1 - >&2
+else
+  docker tag strata:v2 strata:v1
+fi
 docker build --target operator -t strata-operator:local . >&2
-IMAGE_DIGEST=$(docker image inspect strata:v1 --format '{{.Id}}')
+IMAGE_DIGEST=$(docker image inspect strata:v2 --format '{{.Id}}')
+FROM_SHA=$(git rev-parse "${UPGRADE_FROM:-HEAD}^{commit}")
+FROM_DIGEST=$(docker image inspect strata:v1 --format '{{.Id}}')
 
 echo "==> creating kind cluster $CLUSTER_NAME ($KIND_IMAGE)" >&2
 kind delete cluster --name "$CLUSTER_NAME" >/dev/null 2>&1 || true
@@ -208,16 +218,17 @@ else
   LABEL="Linux check on kind"
 fi
 
-REPORT=$(python3 - "$MODE" "$GIT_SHA" "$GIT_DIRTY" "$IMAGE_DIGEST" "$KIND_VER" "$K8S_VER" "$OS_NAME" "$ARCH_NAME" "$CPU_NAME" "$LABEL" "$RESULTS" "${ORIG_CMD[@]}" <<'PY'
+REPORT=$(python3 - "$MODE" "$GIT_SHA" "$GIT_DIRTY" "$IMAGE_DIGEST" "$FROM_SHA" "$FROM_DIGEST" "$KIND_VER" "$K8S_VER" "$OS_NAME" "$ARCH_NAME" "$CPU_NAME" "$LABEL" "$RESULTS" "${ORIG_CMD[@]}" <<'PY'
 import json, sys
-mode, sha, dirty, digest, kind_v, k8s_v, os_n, arch_n, cpu_n, label, results = sys.argv[1:12]
-cmd = sys.argv[12:]
+mode, sha, dirty, digest, from_sha, from_digest, kind_v, k8s_v, os_n, arch_n, cpu_n, label, results = sys.argv[1:14]
+cmd = sys.argv[14:]
 res = json.loads(results)
 out = {
     "command": cmd,
     "git_sha": sha,
     "git_dirty": dirty == "true",
     "image_digest": digest,
+    "upgrade_from": {"git_sha": from_sha, "image_digest": from_digest},
     "kind_version": kind_v,
     "kubernetes_version": k8s_v,
     "os": os_n,

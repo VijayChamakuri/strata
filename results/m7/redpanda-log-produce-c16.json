@@ -6,7 +6,7 @@
     "--system",
     "redpanda",
     "--endpoints",
-    "10.70.1.124:9092,10.70.1.188:9092,10.70.1.228:9092",
+    "10.70.1.9:9092,10.70.1.56:9092,10.70.1.48:9092",
     "--system-version",
     "v26.3.1",
     "--fsync-setting",
@@ -39,13 +39,13 @@
   "cpu": "Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz",
   "disk": "1x937GB local NVMe ext4 (noatime)",
   "endpoints": [
-    "10.70.1.124:9092",
-    "10.70.1.188:9092",
-    "10.70.1.228:9092"
+    "10.70.1.9:9092",
+    "10.70.1.56:9092",
+    "10.70.1.48:9092"
   ],
   "fsync_setting": "write_caching_default=false, acks=all",
   "git_dirty": false,
-  "git_sha": "1506fb79691e62a2434d8c758ef432c5b2962500",
+  "git_sha": "0fe54139a9b85e5dccc79ef4d142d16e7bd43958",
   "instance_type": "i4i.xlarge",
   "kernel": "7.0.0-1021-aws",
   "measure_s": 60,
@@ -56,14 +56,14 @@
     "errors": 0,
     "errors_by_kind": {},
     "latency_ms": {
-      "max": 55.903,
-      "min": 0.481,
-      "p50": 0.839,
-      "p99": 1.256,
-      "p999": 3.383
+      "max": 9.351,
+      "min": 0.471,
+      "p50": 0.868,
+      "p99": 2.557,
+      "p999": 3.485
     },
-    "ops": 1106081,
-    "ops_per_s": 18434.683333333334
+    "ops": 1064499,
+    "ops_per_s": 17741.65
   },
   "settings": {
     "acks": "all (-1)",

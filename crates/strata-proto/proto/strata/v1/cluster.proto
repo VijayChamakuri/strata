@@ -6,6 +6,23 @@ import "strata/v1/raft.proto";
 
 service Peer {
   rpc Send(PeerMessage) returns (PeerAck);
+  rpc ProbeSnapshot(SnapshotHeader) returns (SnapshotStatus);
+  rpc TransferSnapshot(stream SnapshotChunk) returns (PeerAck);
+}
+
+message SnapshotHeader {
+  uint64 to = 1;
+  InstallSnapshot snapshot = 2;
+}
+
+message SnapshotStatus {
+  bool needed = 1;
+}
+
+message SnapshotChunk {
+  SnapshotHeader header = 1;
+  uint64 size = 2;
+  bytes data = 3;
 }
 
 message PeerMessage {
@@ -70,4 +87,5 @@ message StatusResponse {
   uint64 committed_membership_index = 8;
   bytes state = 9;
   uint64 snapshots_installed = 10;
+  uint64 snapshots_sent = 11;
 }

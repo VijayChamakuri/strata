@@ -306,6 +306,57 @@ fn snapshot_is_written_and_reloaded() {
 }
 
 #[test]
+fn follower_one_batch_behind_checkpoint_uses_retained_entries() {
+    let mut leader = elected_leader();
+    let now = leader.election_deadline;
+    leader
+        .step(
+            now,
+            Input::Propose(vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()]),
+        )
+        .unwrap();
+    leader
+        .step(now, message(2, append_response(1, true, 4)))
+        .unwrap();
+    leader
+        .step(now, message(3, append_response(1, true, 2)))
+        .unwrap();
+    leader
+        .step(
+            now,
+            Input::Snapshot {
+                index: 4,
+                data: b"state@4".to_vec(),
+            },
+        )
+        .unwrap();
+    let output = leader
+        .step(now, message(3, append_response(1, false, 2)))
+        .unwrap();
+    let [
+        Output::Send {
+            to: 3,
+            message:
+                RaftMessage {
+                    message: Some(Message::AppendEntries(append)),
+                },
+        },
+    ] = output.as_slice()
+    else {
+        panic!("expected retained entries");
+    };
+    assert_eq!((append.prev_log_index, append.prev_log_term), (2, 1));
+    assert_eq!(
+        append
+            .entries
+            .iter()
+            .map(|e| e.data.as_slice())
+            .collect::<Vec<_>>(),
+        [b"b", b"c"]
+    );
+}
+
+#[test]
 fn lagging_follower_receives_install_snapshot() {
     let mut leader = elected_leader();
     let now = leader.election_deadline;
@@ -643,4 +694,156 @@ fn restarted_node_campaigns_when_its_latest_config_makes_it_a_voter() {
         )),
         "{outputs:?}"
     );
+}
+
+fn checkpoint(leader: &mut Raft<SimDisk>, now: u64, entries: usize) -> u64 {
+    for _ in 0..entries {
+        leader
+            .step(now, Input::Propose(vec![b"x".to_vec()]))
+            .unwrap();
+    }
+    let last = leader.last_index();
+    leader
+        .step(now, message(2, append_response(1, true, last)))
+        .unwrap();
+    leader
+        .step(
+            now,
+            Input::Snapshot {
+                index: last,
+                data: Vec::new(),
+            },
+        )
+        .unwrap();
+    last
+}
+
+fn pinned_leader(max_pinned_entries: u64) -> (Raft<SimDisk>, u64) {
+    let config = RaftConfig {
+        catch_up_entries: 0,
+        max_pinned_entries,
+        log: LogConfig {
+            segment_bytes: 64,
+            ..LogConfig::default()
+        },
+        ..RaftConfig::default()
+    };
+    let mut leader = Raft::open(1, voters(&[1, 2, 3]), SimDisk::default(), config).unwrap();
+    leader.step(0, Input::Tick).unwrap();
+    let now = leader.election_deadline;
+    leader.step(now, Input::Tick).unwrap();
+    leader
+        .step(now, message(2, vote_response(1, true)))
+        .unwrap();
+    assert_eq!(checkpoint(&mut leader, now, 3), 4);
+    leader
+        .step(now, message(3, append_response(1, false, 0)))
+        .unwrap();
+    assert_eq!(leader.pins, BTreeMap::from([(3, 4)]));
+    assert_eq!(checkpoint(&mut leader, now, 4), 8);
+    (leader, now)
+}
+
+fn sent_to_3(outputs: &[Output]) -> &Message {
+    outputs
+        .iter()
+        .find_map(|output| match output {
+            Output::Send {
+                to: 3,
+                message: RaftMessage { message: Some(m) },
+            } => Some(m),
+            _ => None,
+        })
+        .expect("a message to node 3")
+}
+
+#[test]
+fn pinned_follower_continues_from_the_log_until_it_catches_up() {
+    let (mut leader, now) = pinned_leader(1_000_000);
+    leader
+        .step(now, message(3, append_response(1, true, 4)))
+        .unwrap();
+    let outputs = leader.step(now + 100, Input::Tick).unwrap();
+    let Message::AppendEntries(append) = sent_to_3(&outputs) else {
+        panic!("expected entries after the pinned snapshot, got {outputs:?}");
+    };
+    assert_eq!(
+        (
+            append.prev_log_index,
+            append.prev_log_term,
+            append.entries.len()
+        ),
+        (4, 1, 4)
+    );
+    leader
+        .step(now + 100, message(3, append_response(1, true, 8)))
+        .unwrap();
+    assert!(leader.pins.is_empty());
+}
+
+#[test]
+fn pin_outlasts_the_install_and_is_dropped_once_the_follower_is_silent_after_it() {
+    let (mut leader, now) = pinned_leader(1_000_000);
+    let silence = 10 * leader.config.election_max_ms + 1;
+    assert_eq!(checkpoint(&mut leader, now + silence, 4), 12);
+    assert_eq!(leader.pins, BTreeMap::from([(3, 4)]));
+    let installed = now + silence;
+    leader
+        .step(installed, message(3, append_response(1, true, 4)))
+        .unwrap();
+    assert_eq!(checkpoint(&mut leader, installed + silence, 4), 16);
+    assert!(leader.pins.is_empty());
+    let outputs = leader.step(installed + silence, Input::Tick).unwrap();
+    let Message::InstallSnapshot(install) = sent_to_3(&outputs) else {
+        panic!("expected a new snapshot, got {outputs:?}");
+    };
+    assert_eq!(install.last_index, 16);
+}
+
+#[test]
+fn leader_re_elected_with_the_same_id_keeps_its_pins() {
+    let (mut leader, now) = pinned_leader(1_000_000);
+    for _ in 0..4 {
+        leader
+            .step(now, Input::Propose(vec![b"x".to_vec()]))
+            .unwrap();
+    }
+    leader
+        .step(now, message(2, append_response(1, true, 12)))
+        .unwrap();
+    leader
+        .step(now, message(2, append_response(2, false, 0)))
+        .unwrap();
+    assert!(!leader.is_leader());
+    leader
+        .step(
+            now,
+            Input::Snapshot {
+                index: 12,
+                data: Vec::new(),
+            },
+        )
+        .unwrap();
+    let deadline = leader.election_deadline;
+    leader.step(deadline, Input::Tick).unwrap();
+    leader
+        .step(deadline, message(2, vote_response(3, true)))
+        .unwrap();
+    assert!(leader.is_leader());
+    assert_eq!(leader.pins, BTreeMap::from([(3, 4)]));
+    leader
+        .step(deadline, append(4, 2, (12, 1), &[], 12))
+        .unwrap();
+    assert!(leader.pins.is_empty());
+}
+
+#[test]
+fn pin_is_dropped_past_the_cap() {
+    let (mut leader, now) = pinned_leader(3);
+    assert!(leader.pins.is_empty());
+    let outputs = leader.step(now + 100, Input::Tick).unwrap();
+    let Message::InstallSnapshot(install) = sent_to_3(&outputs) else {
+        panic!("expected a new snapshot, got {outputs:?}");
+    };
+    assert_eq!(install.last_index, 8);
 }

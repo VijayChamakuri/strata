@@ -4,7 +4,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 
 FROM builder AS build-strata
-RUN cargo build --release -p strata-server --bin strata \
+RUN cargo build --release -p strata-raftlog-server --bin strata \
     && strip target/release/strata \
     && mkdir -p /data
 

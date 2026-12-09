@@ -15,20 +15,21 @@ members = [
 ]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 license = "MIT"
+repository = "https://github.com/VijayChamakuri/strata"
+readme = "README.md"
 
 [workspace.dependencies]
-strata-core = { path = "crates/strata-core" }
-strata-proto = { path = "crates/strata-proto" }
-strata-log = { path = "crates/strata-log" }
-strata-check = { path = "crates/strata-check" }
-strata-kv = { path = "crates/strata-kv" }
-strata-broker = { path = "crates/strata-broker" }
-strata-raft = { path = "crates/strata-raft" }
-strata-server = { path = "crates/strata-server" }
-strata-sim = { path = "crates/strata-sim" }
+strata-core = { package = "strata-raftlog-core", version = "0.1.0", path = "crates/strata-core" }
+strata-proto = { package = "strata-raftlog-proto", version = "0.1.0", path = "crates/strata-proto" }
+strata-log = { package = "strata-raftlog-log", version = "0.1.0", path = "crates/strata-log" }
+strata-check = { package = "strata-raftlog-check", version = "0.1.0", path = "crates/strata-check" }
+strata-kv = { package = "strata-raftlog-kv", version = "0.1.0", path = "crates/strata-kv" }
+strata-broker = { package = "strata-raftlog-broker", version = "0.1.0", path = "crates/strata-broker" }
+strata-raft = { package = "strata-raftlog-raft", version = "0.1.0", path = "crates/strata-raft" }
+strata-server = { package = "strata-raftlog-server", version = "0.1.0", path = "crates/strata-server" }
 crc32c = "0.6.9"
 serde_json = "1.0.157"
 prost = "0.14.6"
@@ -46,7 +47,7 @@ opentelemetry-otlp = { version = "0.33.1", default-features = false, features = 
 kube = { version = "5.3.0", features = ["runtime", "derive"] }
 k8s-openapi = { version = "0.29.0", features = ["v1_37", "schemars"] }
 schemars = "1.2.3"
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 futures-util = "0.3.34"
 thiserror = "2.0.21"
 hdrhistogram = { version = "7.6.0", default-features = false }

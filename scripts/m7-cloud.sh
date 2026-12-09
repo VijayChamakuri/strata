@@ -216,8 +216,16 @@ build_client() {
   run_ssh_script "$C_PUB" "$RUST_CHANNEL" <<'REMOTE'
 set -euo pipefail
 RUST_VER="$1"
-sudo apt-get update -qq
-sudo apt-get install -y -qq build-essential pkg-config curl git jq
+for attempt in 1 2 3; do
+  if sudo apt-get -o APT::Update::Error-Mode=any update -qq &&
+    sudo apt-get install -y -qq --no-install-recommends build-essential pkg-config curl git jq; then
+    break
+  fi
+  if [ "$attempt" -eq 3 ]; then
+    exit 1
+  fi
+  sleep 5
+done
 if [ ! -x "$HOME/.cargo/bin/cargo" ]; then
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain "$RUST_VER" --profile minimal
 fi
@@ -226,7 +234,7 @@ rm -rf /data/src
 mkdir -p /data/src /data/results
 tar -xzf /data/strata.tar.gz -C /data/src
 cd /data/src
-cargo build --release -p strata-server --bin strata -p strata-bench --bin strata-bench
+cargo build --release -p strata-raftlog-server --bin strata -p strata-bench --bin strata-bench
 sudo install -m 0755 target/release/strata /usr/local/bin/strata
 sudo install -m 0755 target/release/strata-bench /usr/local/bin/strata-bench
 REMOTE

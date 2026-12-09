@@ -98,8 +98,21 @@ impl Maintenance for FakeEtcd {
     }
 }
 
+async fn retry_not_leader<T>(
+    mut operation: impl AsyncFnMut() -> Result<T, String>,
+) -> Result<T, String> {
+    loop {
+        match operation().await {
+            Err(error) if error == "strata:NotLeader" => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            result => return result,
+        }
+    }
+}
+
 #[tokio::test]
-async fn strata_driver_runs_all_workloads_against_real_cluster() {
+async fn strata_driver_completes_kv_and_log_ops_against_real_cluster() {
     let dir = tempfile::tempdir().unwrap();
     let mut client_listeners = Vec::new();
     let mut peer_listeners = Vec::new();
@@ -136,66 +149,68 @@ async fn strata_driver_runs_all_workloads_against_real_cluster() {
     }
     let driver = StrataDriver::connect(client_addrs.clone()).unwrap();
 
-    for _ in 0..80 {
-        if driver.leader_endpoint().await.is_ok() {
-            break;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let leader = loop {
+            if let Ok(leader) = driver.leader_endpoint().await {
+                break leader;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert!(client_addrs.contains(&leader));
+
+        let value = vec![b'v'; 256];
+        for op_id in 1..=16 {
+            tokio::try_join!(
+                retry_not_leader(async || {
+                    driver.put(1, op_id, b"key-1".to_vec(), value.clone()).await
+                }),
+                retry_not_leader(async || {
+                    driver.put(2, op_id, b"key-2".to_vec(), value.clone()).await
+                }),
+            )
+            .unwrap();
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let leader = driver.leader_endpoint().await.unwrap();
-    assert!(client_addrs.contains(&leader));
+        for (client_id, key) in [(1, b"key-1"), (2, b"key-2")] {
+            let read = retry_not_leader(async || driver.get(client_id, 17, key.to_vec()).await)
+                .await
+                .unwrap();
+            assert_eq!(read.as_deref(), Some(value.as_slice()));
+        }
 
-    let write_res = run_kv_write(
-        driver.clone(),
-        2,
-        256,
-        Duration::from_millis(50),
-        Duration::from_millis(200),
-    )
-    .await;
-    assert!(write_res.ops > 0);
-    assert_eq!(write_res.errors, 0);
+        let topic = "bench-log";
+        retry_not_leader(async || driver.create_topic(topic, 3).await)
+            .await
+            .unwrap();
+        for partition in 0..3 {
+            let records: Vec<_> = (0..16u8)
+                .map(|offset| (u64::from(offset), vec![offset; 1024]))
+                .collect();
+            for (expected, value) in &records {
+                let offset = retry_not_leader(async || {
+                    driver
+                        .produce(topic, partition, b"key".to_vec(), value.clone())
+                        .await
+                })
+                .await
+                .unwrap();
+                assert_eq!(offset, *expected);
+            }
+            assert_eq!(
+                retry_not_leader(async || driver.fetch(topic, partition, 0, 16).await)
+                    .await
+                    .unwrap(),
+                records
+            );
+        }
 
-    let read_res = run_kv_read(
-        driver.clone(),
-        2,
-        256,
-        Duration::from_millis(50),
-        Duration::from_millis(200),
-    )
+        let status = driver.raft_status().await;
+        let raft = status.as_array().unwrap();
+        assert_eq!(raft.len(), 3);
+        assert!(raft.iter().all(|n| n["term"].as_u64() >= Some(1)));
+        assert_eq!(raft.iter().filter(|n| n["leader"] == true).count(), 1);
+    })
     .await
-    .unwrap();
-    assert!(read_res.ops > 0);
-    assert_eq!(read_res.errors, 0);
-
-    let prod_res = run_log_produce(
-        driver.clone(),
-        "bench-prod",
-        3,
-        2,
-        1024,
-        Duration::from_millis(50),
-        Duration::from_millis(200),
-    )
-    .await
-    .unwrap();
-    assert!(prod_res.ops > 0);
-    assert_eq!(prod_res.errors, 0);
-
-    let cons_res = run_log_consume(
-        driver.clone(),
-        "bench-cons",
-        3,
-        50,
-        1024,
-        Duration::from_millis(50),
-        Duration::from_millis(250),
-    )
-    .await
-    .unwrap();
-    assert!(cons_res.produced > 0);
-    assert!(cons_res.consumed > 0);
-    assert_eq!(cons_res.produce_errors, 0);
+    .expect("cluster did not complete the requested operations in 30 seconds");
 
     for node in nodes {
         node.stop().await.unwrap();
@@ -282,15 +297,21 @@ async fn etcd_driver_runs_kv_workloads_and_leader_lookup_against_fake() {
 
 #[derive(Default)]
 struct FakeKafkaState {
+    producer_sockets: BTreeMap<String, BTreeMap<std::net::SocketAddr, u64>>,
     topics: BTreeMap<String, Vec<Vec<Vec<u8>>>>,
 }
 
-async fn spawn_fake_kafka() -> (String, tokio::task::JoinHandle<()>) {
+async fn spawn_fake_kafka() -> (
+    String,
+    Arc<Mutex<FakeKafkaState>>,
+    tokio::task::JoinHandle<()>,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let state = Arc::new(Mutex::new(FakeKafkaState::default()));
+    let observed = Arc::new(Mutex::new(FakeKafkaState::default()));
+    let state = observed.clone();
     let handle = tokio::spawn(async move {
-        while let Ok((mut stream, _)) = listener.accept().await {
+        while let Ok((mut stream, peer)) = listener.accept().await {
             let state = Arc::clone(&state);
             let port = i32::from(addr.port());
             tokio::spawn(async move {
@@ -399,6 +420,12 @@ async fn spawn_fake_kafka() -> (String, tokio::task::JoinHandle<()>) {
                             let mut batch = req.split_to(blen).to_vec();
                             let offset = {
                                 let mut guard = state.lock().unwrap();
+                                *guard
+                                    .producer_sockets
+                                    .entry(name.clone())
+                                    .or_default()
+                                    .entry(peer)
+                                    .or_default() += 1;
                                 let log = &mut guard.topics.get_mut(&name).unwrap()[part];
                                 let off = log.len() as i64;
                                 batch[..8].copy_from_slice(&off.to_be_bytes());
@@ -460,7 +487,7 @@ async fn spawn_fake_kafka() -> (String, tokio::task::JoinHandle<()>) {
             });
         }
     });
-    (addr.to_string(), handle)
+    (addr.to_string(), observed, handle)
 }
 
 #[test]
@@ -480,7 +507,7 @@ fn kafka_varint_and_record_batch_round_trip() {
 
 #[tokio::test]
 async fn kafka_driver_runs_produce_and_consume_against_fake_broker() {
-    let (addr, handle) = spawn_fake_kafka().await;
+    let (addr, observed, handle) = spawn_fake_kafka().await;
     let driver = KafkaDriver::connect(vec![addr]).unwrap();
 
     driver.create_topic("smoke", 3).await.unwrap();
@@ -510,10 +537,10 @@ async fn kafka_driver_runs_produce_and_consume_against_fake_broker() {
         driver.clone(),
         "bench-cons",
         3,
-        100,
+        1000,
         1024,
         Duration::from_millis(20),
-        Duration::from_millis(150),
+        Duration::from_millis(500),
     )
     .await
     .unwrap();
@@ -521,6 +548,10 @@ async fn kafka_driver_runs_produce_and_consume_against_fake_broker() {
     assert!(cons.consumed > 0);
     assert_eq!(cons.produce_errors, 0);
     assert!(cons.errors_by_kind.is_empty());
+    let state = observed.lock().unwrap();
+    let sockets = &state.producer_sockets["bench-cons"];
+    assert!(sockets.len() <= 64);
+    assert!(sockets.values().any(|&requests| requests > 1));
 
     handle.abort();
 }

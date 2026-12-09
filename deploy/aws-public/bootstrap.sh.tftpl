@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export AWS_DEFAULT_REGION=us-east-2
+
+fallocate -l 512M /swapfile
+chmod 600 /swapfile
+mkswap /swapfile
+swapon /swapfile
+
+dnf -y install docker
+systemctl enable --now docker
+aws s3 cp "s3://${bucket}/bootstrap/image.tar" /var/tmp/strata-image.tar
+docker load --input /var/tmp/strata-image.tar
+rm /var/tmp/strata-image.tar
+install -d -o 65532 -g 65532 /var/lib/strata
+token_file=$(mktemp /run/strata-client.XXXXXXXX)
+trap 'rm -f "$token_file"' EXIT
+(umask 077; aws s3 cp "s3://${bucket}/bootstrap/client.env" "$token_file" --only-show-errors)
+[[ $(cat "$token_file") =~ ^STRATA_CLIENT_TOKEN=[0-9a-f]{64}$ ]]
+docker run -d --name strata --restart unless-stopped --network host \
+  --env-file "$token_file" \
+  -v /var/lib/strata:/data \
+  -e STRATA_NODE_ID=${id} \
+  -e STRATA_CLIENT_ADDR=${address}:7101 \
+  -e STRATA_PEERS=${peers} \
+  -e STRATA_METRICS_ADDR=${address}:9201 \
+  strata:public
+rm "$token_file"
+
+%{ if id == 1 ~}
+dnf -y install iproute-tc
+dev=$(ip -o route show default | awk '{print $5; exit}')
+tc qdisc replace dev "$dev" root handle 1: prio priomap 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+tc qdisc add dev "$dev" parent 1:3 handle 30: tbf rate 5kbit burst 8192 latency 3000ms
+tc filter add dev "$dev" protocol ip parent 1: prio 1 u32 match ip protocol 6 0xff match ip sport 80 0xffff flowid 1:3
+aws s3 cp "s3://${bucket}/bootstrap/status.py" /usr/local/bin/strata-status.py
+cat > /etc/systemd/system/strata-status.service <<'UNIT'
+[Unit]
+Description=Strata status page and sample writer
+After=docker.service
+Requires=docker.service
+
+[Service]
+Environment=AWS_DEFAULT_REGION=us-east-2
+ExecStart=/usr/bin/python3 /usr/local/bin/strata-status.py ${bucket} ${launched} ${hosts}
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now strata-status.service
+%{ endif ~}

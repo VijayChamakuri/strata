@@ -1,0 +1,29 @@
+name: Break-it challenge
+description: Report a reproducible safety or durability violation.
+title: "[Break-it] "
+body:
+  - type: dropdown
+    id: property
+    attributes:
+      label: Violated property
+      options:
+        - Linearizability
+        - Acknowledged write durability
+        - Committed entry immutability
+    validations:
+      required: true
+  - type: textarea
+    id: replay
+    attributes:
+      label: Reproduction
+      description: Provide the commit and either the simulator profile, seed and duration or a script against the documented setup.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: strata-check output
+      description: Paste the checker output and include any history or logs that identify the violation.
+      render: text
+    validations:
+      required: true

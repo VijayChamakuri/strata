@@ -1,8 +1,15 @@
 [package]
-name = "strata-raft"
+name = "strata-raftlog-raft"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Deterministic Raft consensus with snapshots and membership changes"
+keywords = ["raft", "consensus", "replication"]
+
+[lib]
+name = "strata_raft"
 
 [features]
 injected-commit-without-majority = []
@@ -16,4 +23,4 @@ strata-log.workspace = true
 strata-proto.workspace = true
 
 [dev-dependencies]
-strata-sim.workspace = true
+strata-sim = { package = "strata-raftlog-sim", path = "../strata-sim" }

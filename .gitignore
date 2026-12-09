@@ -8,3 +8,8 @@ deploy/aws/.terraform.lock.hcl
 deploy/aws/*.tfstate
 deploy/aws/*.tfstate.*
 deploy/aws/*.tfvars
+deploy/aws-public/.terraform/
+deploy/aws-public/*.tfstate
+deploy/aws-public/*.tfstate.*
+deploy/aws-public/*.tfvars
+deploy/aws-public/__pycache__/

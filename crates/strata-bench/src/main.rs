@@ -228,14 +228,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .await?
         }
         ("strata", "log-produce" | "log-consume") => {
-            run_log(
-                StrataDriver::connect(args.endpoints.clone())?,
-                &args,
-                value_bytes,
-                warmup,
-                measure,
-            )
-            .await?
+            let driver = StrataDriver::connect(args.endpoints.clone())?;
+            let start = driver.raft_status().await;
+            let mut result = run_log(driver.clone(), &args, value_bytes, warmup, measure).await?;
+            result["raft_nodes"] = json!({"start": start, "end": driver.raft_status().await});
+            result
         }
         ("etcd", "kv-write" | "kv-read" | "recovery") => {
             run_kv(

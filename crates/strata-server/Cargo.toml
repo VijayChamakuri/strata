@@ -1,14 +1,22 @@
 [package]
-name = "strata-server"
+name = "strata-raftlog-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Strata server and command-line client for a Raft-replicated log and KV store"
+keywords = ["raft", "distributed-systems", "key-value", "log"]
+
+[lib]
+name = "strata_server"
 
 [[bin]]
 name = "strata"
 path = "src/main.rs"
 
 [dependencies]
+futures-util.workspace = true
 opentelemetry.workspace = true
 opentelemetry-otlp.workspace = true
 opentelemetry_sdk.workspace = true
@@ -19,11 +27,11 @@ strata-core.workspace = true
 strata-log.workspace = true
 strata-proto.workspace = true
 strata-raft.workspace = true
+subtle = "2.6.1"
 tokio.workspace = true
 tonic.workspace = true
 
 [dev-dependencies]
-futures-util.workspace = true
 serde_json.workspace = true
 strata-check.workspace = true
 tempfile.workspace = true

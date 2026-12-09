@@ -1,0 +1,45 @@
+{
+  "command": [
+    "STRATA_UPGRADE_FROM=0178002",
+    "scripts/e2e.sh",
+    "upgrade",
+    "--out",
+    "results/m8/upgrade-0178002-to-HEAD-mac.json"
+  ],
+  "git_sha": "90ab250554ec7da5a6a7dce04773d58bd3f69d1c",
+  "git_dirty": false,
+  "image_digest": "sha256:f387df3f8f30082525fb053dcfb2e29a6f93a1646e5b1831f13cc7ae25628685",
+  "upgrade_from": {
+    "git_sha": "0178002014ab960129ff352f3def757cba24a993",
+    "image_digest": "sha256:91f6261683e0934d9aa738065052a41d51653c52ac3bb2c4a3339134a5a1d060"
+  },
+  "kind_version": "kind v0.33.0 go1.26.7 darwin/arm64",
+  "kubernetes_version": "v1.37.0",
+  "os": "darwin",
+  "arch": "arm64",
+  "cpu": "Apple M2",
+  "label": "Mac development check on kind",
+  "mode": "upgrade",
+  "scenarios": {
+    "upgrade": {
+      "failed_writes": 0,
+      "leader_elections": 2,
+      "linearizability": "Ok",
+      "lost_acknowledged_writes": 0,
+      "ops_completed": 1289,
+      "ops_indeterminate": 0,
+      "recovery_ms": {
+        "max": 489.27916100000004,
+        "median": 53.370097,
+        "min": 37.948408,
+        "samples": [
+          53.370097,
+          109.964208,
+          37.948408,
+          489.27916100000004
+        ]
+      },
+      "terms_with_two_leaders": 0
+    }
+  }
+}

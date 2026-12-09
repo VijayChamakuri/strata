@@ -15,15 +15,15 @@ These are the source of truth. Change them in the same PR as any code that depar
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo test -p strata-sim --features strata-raft/injected-commit-without-majority --test injected
-cargo test -p strata-sim --features strata-raft/injected-read-without-quorum --test injected_read
-cargo test -p strata-sim --features strata-broker/injected-commit-stale-generation --test injected_generation
+cargo test -p strata-raftlog-sim --features strata-raft/injected-commit-without-majority --test injected
+cargo test -p strata-raftlog-sim --features strata-raft/injected-read-without-quorum --test injected_read
+cargo test -p strata-raftlog-sim --features strata-broker/injected-commit-stale-generation --test injected_generation
 cargo +nightly-2026-11-20 fuzz run log_frames -- -max_total_time=60
 cargo +nightly-2026-11-20 fuzz run raft_step -- -max_total_time=60
-cargo run -p strata-server -- serve
-cargo run -p strata-server -- health 127.0.0.1:7101
-cargo run -p strata-server -- append 127.0.0.1:7101 hello
-cargo run -p strata-server -- read 127.0.0.1:7101 0 10
+cargo run -p strata-raftlog-server -- serve
+cargo run -p strata-raftlog-server -- health 127.0.0.1:7101
+cargo run -p strata-raftlog-server -- append 127.0.0.1:7101 hello
+cargo run -p strata-raftlog-server -- read 127.0.0.1:7101 0 10
 scripts/e2e.sh all
 scripts/chaos.sh all
 scripts/tlc.sh
@@ -32,7 +32,9 @@ STRATA_M7_MAX_USD=8 scripts/m7-cloud.sh
 docker compose up -d
 ```
 
-Cluster mode: `strata serve` with `STRATA_PEERS` (`1=127.0.0.1:7111,2=127.0.0.1:7112,3=127.0.0.1:7113`), optional `STRATA_PEER_ADDR`, `STRATA_METRICS_ADDR` (9201-9203), optional `OTEL_EXPORTER_OTLP_ENDPOINT` (off by default); clients use `strata kv put|get`, `strata members`, `strata topic create`, `strata produce` and `strata consume`; `STRATA_GROUP_COMMIT` (on or off) sets group commit. Compose uses ADR 0001 ports (client 7101-7103, peer 7111-7113, metrics 9201-9203, Prometheus 9093, Grafana 3500; Tempo internal only). Tests bind `127.0.0.1:0`.
+Cluster mode: `strata serve` with `STRATA_PEERS` (`1=127.0.0.1:7111,2=127.0.0.1:7112,3=127.0.0.1:7113`), optional `STRATA_PEER_ADDR`, `STRATA_METRICS_ADDR` (9201-9203), optional `OTEL_EXPORTER_OTLP_ENDPOINT` (off by default); clients use `strata kv put|get`, `strata members`, `strata topic create`, `strata produce` and `strata consume`; `STRATA_GROUP_COMMIT` (on or off) sets group commit, `STRATA_CATCH_UP_ENTRIES` (default 5000) the log entries always kept behind each snapshot and `STRATA_MAX_PINNED_ENTRIES` (default 1000000) the most kept for a follower installing one. Compose uses ADR 0001 ports (client 7101-7103, peer 7111-7113, metrics 9201-9203, Prometheus 9093, Grafana 3500; Tempo internal only). Tests bind `127.0.0.1:0`.
+
+`STRATA_CLIENT_TOKEN` enables bearer authentication on the client gRPC listener. The CLI reads the same variable. Peer RPCs and metrics bind separately.
 
 The toolchain is pinned in `rust-toolchain.toml`. `protoc` is vendored; no system install is needed. Fuzzing alone uses the pinned `nightly-2026-11-20` with cargo-fuzz 0.13.2 (`rustup toolchain install nightly-2026-11-20 --profile minimal`, `cargo install cargo-fuzz --version 0.13.2 --locked`); `fuzz/` is outside the workspace.
 

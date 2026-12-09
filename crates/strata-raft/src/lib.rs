@@ -35,6 +35,8 @@ pub struct RaftConfig {
     pub election_max_ms: u64,
     pub max_entries_per_append: usize,
     pub snapshot_every: u64,
+    pub catch_up_entries: u64,
+    pub max_pinned_entries: u64,
     pub log: LogConfig,
 }
 
@@ -47,6 +49,8 @@ impl Default for RaftConfig {
             election_max_ms: 300,
             max_entries_per_append: 64,
             snapshot_every: 1000,
+            catch_up_entries: 5000,
+            max_pinned_entries: 1_000_000,
             log: LogConfig::default(),
         }
     }
@@ -104,6 +108,8 @@ pub struct Raft<D: Disk> {
     reads: Vec<(u64, u64, u64)>,
     read_round: u64,
     acked_round: BTreeMap<NodeId, u64>,
+    pins: BTreeMap<NodeId, u64>,
+    heard_at: BTreeMap<NodeId, u64>,
     rng: SplitMix64,
     outputs: Vec<Output>,
 }
@@ -277,6 +283,8 @@ impl<D: Disk> Raft<D> {
             reads: Vec::new(),
             read_round: 0,
             acked_round: BTreeMap::new(),
+            pins: BTreeMap::new(),
+            heard_at: BTreeMap::new(),
             rng: SplitMix64::new(config.seed ^ id.wrapping_mul(0x9E37_79B9_7F4A_7C15)),
             outputs,
         })
@@ -351,7 +359,7 @@ impl<D: Disk> Raft<D> {
             Input::Tick => self.tick(now)?,
             Input::Message { from, message } => self.receive(now, from, message)?,
             Input::Propose(batch) => self.propose(batch)?,
-            Input::Snapshot { index, data } => self.take_snapshot(index, data)?,
+            Input::Snapshot { index, data } => self.take_snapshot(now, index, data)?,
             Input::ChangeMembership(voters) => self.change_membership(voters)?,
             Input::Read(id) => self.read(id)?,
         }
@@ -433,7 +441,7 @@ impl<D: Disk> Raft<D> {
         Ok(())
     }
 
-    fn take_snapshot(&mut self, index: u64, data: Vec<u8>) -> io::Result<()> {
+    fn take_snapshot(&mut self, now: u64, index: u64, data: Vec<u8>) -> io::Result<()> {
         if index <= self.snapshot_index || index > self.applied {
             return Ok(());
         }
@@ -441,7 +449,22 @@ impl<D: Disk> Raft<D> {
         let membership = self.config_at(index).1.clone();
         self.terms.drain(..(index - self.snapshot_index) as usize);
         self.save_snapshot(index, term, membership, data)?;
-        self.log.truncate_before(index)
+        let heard_since = now.saturating_sub(10 * self.config.election_max_ms);
+        self.pins.retain(|peer, pinned| {
+            let installed = self.match_index.get(peer).is_some_and(|&m| m >= *pinned);
+            (!installed || self.heard_at.get(peer).is_some_and(|&at| at >= heard_since))
+                && index - *pinned <= self.config.max_pinned_entries
+        });
+        self.log
+            .truncate_before(self.retained_from().saturating_sub(1))
+    }
+
+    fn retained_from(&self) -> u64 {
+        self.pins.values().fold(
+            self.snapshot_index
+                .saturating_sub(self.config.catch_up_entries),
+            |from, &pinned| from.min(pinned),
+        )
     }
 
     fn reset_election_deadline(&mut self, now: u64) {
@@ -551,7 +574,21 @@ impl<D: Disk> Raft<D> {
 
     fn send_append(&mut self, peer: NodeId) -> io::Result<()> {
         let prev = self.next_index[&peer] - 1;
-        let Some(prev_log_term) = self.term_at(prev) else {
+        let mut prev_term = self.term_at(prev);
+        if prev_term.is_none()
+            && prev > 0
+            && prev < self.snapshot_index
+            && prev >= self.retained_from()
+        {
+            prev_term = self
+                .log
+                .read(prev - 1, 1)?
+                .first()
+                .filter(|(offset, _)| *offset == prev - 1)
+                .map(|(_, entry)| record_term(entry));
+        }
+        let Some(prev_log_term) = prev_term else {
+            self.pins.entry(peer).or_insert(self.snapshot_index);
             let message = InstallSnapshot {
                 term: self.term,
                 leader_id: self.id,
@@ -674,6 +711,7 @@ impl<D: Disk> Raft<D> {
         let Some(message) = message.message else {
             return Ok(());
         };
+        self.heard_at.insert(from, now);
         let term = match &message {
             Message::RequestVote(m) => m.term,
             Message::RequestVoteResponse(m) => m.term,
@@ -744,6 +782,7 @@ impl<D: Disk> Raft<D> {
     fn follow(&mut self, now: u64, leader: NodeId) {
         self.role = Role::Follower;
         self.leader = Some(leader);
+        self.pins.clear();
         self.leader_seen_at = Some(now);
         self.reset_election_deadline(now);
     }
@@ -850,7 +889,11 @@ impl<D: Disk> Raft<D> {
             let matched = matched.max(m.match_index);
             self.match_index.insert(from, matched);
             self.next_index.insert(from, next.max(matched + 1));
-            self.advance_commit()
+            self.advance_commit()?;
+            if matched >= self.commit {
+                self.pins.remove(&from);
+            }
+            Ok(())
         } else {
             self.next_index
                 .insert(from, (matched + 1).max(next.min(m.match_index + 1)));

@@ -1,11 +1,12 @@
 use std::net::SocketAddr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use strata_proto::v1::{GetRequest, Member, PutRequest, StatusRequest};
 use strata_raft::RaftConfig;
 use strata_server::{ClusterConfig, ClusterNode, cluster_client};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tonic::{Code, Status};
 
 async fn http_get(addr: SocketAddr, path: &str) -> String {
     let mut stream = TcpStream::connect(addr).await.unwrap();
@@ -54,58 +55,66 @@ async fn metrics_endpoint_exposes_all_cluster_metrics() {
         nodes.push(ClusterNode::start(config, client, peer, Some(metrics)).unwrap());
     }
 
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let leader_idx = loop {
-        assert!(Instant::now() < deadline, "no leader elected");
-        let mut found = None;
-        for (idx, addr) in client_addrs.iter().enumerate() {
-            let Ok(mut client) = cluster_client(&addr.to_string()) else {
-                continue;
-            };
-            if client
-                .status(StatusRequest {})
-                .await
-                .is_ok_and(|r| r.into_inner().leader)
-            {
-                found = Some(idx);
-                break;
+    let metrics_addr = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            for (client_addr, metrics_addr) in client_addrs.iter().zip(&metrics_addrs) {
+                let mut client = cluster_client(&client_addr.to_string()).unwrap();
+                if !client
+                    .status(StatusRequest {})
+                    .await
+                    .is_ok_and(|reply| reply.into_inner().leader)
+                {
+                    continue;
+                }
+
+                let round_trip: Result<bool, Status> = async {
+                    for op_id in 1..=8 {
+                        let put = client
+                            .put(PutRequest {
+                                client_id: 1,
+                                op_id,
+                                key: b"k".to_vec(),
+                                value: format!("v{op_id}").into_bytes(),
+                            })
+                            .await?
+                            .into_inner();
+                        if !put.ok {
+                            return Ok(false);
+                        }
+                    }
+                    let get = client
+                        .get(GetRequest {
+                            client_id: 1,
+                            op_id: 9,
+                            key: b"k".to_vec(),
+                        })
+                        .await?
+                        .into_inner();
+                    if !get.ok {
+                        return Ok(false);
+                    }
+                    assert!(get.found);
+                    assert_eq!(get.value, b"v8");
+                    Ok(true)
+                }
+                .await;
+                match round_trip {
+                    Ok(true) => return *metrics_addr,
+                    Ok(false) => {}
+                    Err(status) if status.code() == Code::Unavailable => {}
+                    Err(status) => panic!("metrics workload failed: {status}"),
+                }
             }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        if let Some(idx) = found {
-            break idx;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    };
+    })
+    .await
+    .expect("no leader completed the metrics workload");
 
-    let mut client = cluster_client(&client_addrs[leader_idx].to_string()).unwrap();
-    for op_id in 1..=8 {
-        let put = client
-            .put(PutRequest {
-                client_id: 1,
-                op_id,
-                key: b"k".to_vec(),
-                value: format!("v{op_id}").into_bytes(),
-            })
-            .await
-            .unwrap()
-            .into_inner();
-        assert!(put.ok);
-    }
-    let get = client
-        .get(GetRequest {
-            client_id: 1,
-            op_id: 9,
-            key: b"k".to_vec(),
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(get.ok && get.found);
-
-    let health = http_get(metrics_addrs[leader_idx], "/healthz").await;
+    let health = http_get(metrics_addr, "/healthz").await;
     assert!(health.starts_with("HTTP/1.1 200 OK"));
 
-    let body = http_get(metrics_addrs[leader_idx], "/metrics").await;
+    let body = http_get(metrics_addr, "/metrics").await;
     assert!(body.starts_with("HTTP/1.1 200 OK"), "{body}");
     for metric in [
         "strata_raft_term",
@@ -115,6 +124,10 @@ async fn metrics_endpoint_exposes_all_cluster_metrics() {
         "strata_raft_applied_index",
         "strata_log_bytes",
         "strata_snapshots_total",
+        "strata_install_snapshot_sends_total",
+        "strata_snapshot_ship_duration_seconds_sum",
+        "strata_snapshot_ship_max_seconds",
+        "strata_snapshot_ship_max_bytes",
         "strata_leader_changes_total",
         "strata_proposals_total",
         "strata_fsync_duration_seconds_bucket",

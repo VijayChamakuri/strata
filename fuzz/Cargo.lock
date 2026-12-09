@@ -805,57 +805,57 @@ dependencies = [
 ]
 
 [[package]]
-name = "strata-broker"
-version = "0.0.0"
-dependencies = [
- "crc32c",
- "prost",
- "strata-core",
- "strata-kv",
- "strata-log",
- "strata-proto",
-]
-
-[[package]]
-name = "strata-check"
-version = "0.0.0"
-
-[[package]]
-name = "strata-core"
-version = "0.0.0"
-
-[[package]]
 name = "strata-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
  "prost",
- "strata-core",
- "strata-log",
- "strata-proto",
- "strata-raft",
- "strata-sim",
+ "strata-raftlog-core",
+ "strata-raftlog-log",
+ "strata-raftlog-proto",
+ "strata-raftlog-raft",
+ "strata-raftlog-sim",
 ]
 
 [[package]]
-name = "strata-kv"
-version = "0.0.0"
-dependencies = [
- "prost",
- "strata-proto",
-]
-
-[[package]]
-name = "strata-log"
-version = "0.0.0"
+name = "strata-raftlog-broker"
+version = "0.1.0"
 dependencies = [
  "crc32c",
- "strata-core",
+ "prost",
+ "strata-raftlog-core",
+ "strata-raftlog-kv",
+ "strata-raftlog-log",
+ "strata-raftlog-proto",
 ]
 
 [[package]]
-name = "strata-proto"
-version = "0.0.0"
+name = "strata-raftlog-check"
+version = "0.1.0"
+
+[[package]]
+name = "strata-raftlog-core"
+version = "0.1.0"
+
+[[package]]
+name = "strata-raftlog-kv"
+version = "0.1.0"
+dependencies = [
+ "prost",
+ "strata-raftlog-proto",
+]
+
+[[package]]
+name = "strata-raftlog-log"
+version = "0.1.0"
+dependencies = [
+ "crc32c",
+ "strata-raftlog-core",
+]
+
+[[package]]
+name = "strata-raftlog-proto"
+version = "0.1.0"
 dependencies = [
  "prost",
  "protoc-bin-vendored",
@@ -865,27 +865,27 @@ dependencies = [
 ]
 
 [[package]]
-name = "strata-raft"
-version = "0.0.0"
+name = "strata-raftlog-raft"
+version = "0.1.0"
 dependencies = [
  "crc32c",
  "prost",
- "strata-core",
- "strata-log",
- "strata-proto",
+ "strata-raftlog-core",
+ "strata-raftlog-log",
+ "strata-raftlog-proto",
 ]
 
 [[package]]
-name = "strata-sim"
-version = "0.0.0"
+name = "strata-raftlog-sim"
+version = "0.1.0"
 dependencies = [
  "prost",
- "strata-broker",
- "strata-check",
- "strata-core",
- "strata-log",
- "strata-proto",
- "strata-raft",
+ "strata-raftlog-broker",
+ "strata-raftlog-check",
+ "strata-raftlog-core",
+ "strata-raftlog-log",
+ "strata-raftlog-proto",
+ "strata-raftlog-raft",
 ]
 
 [[package]]

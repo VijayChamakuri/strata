@@ -75,11 +75,11 @@ Ordered, one PR each.
 
 ## Targets
 
-Goals, not results; brackets stay until measured.
+Results link to their measurements.
 
-- Simulated schedules: [N] million with zero linearizability violations after fixes.
-- Bugs found: each with a seed.
-- Recovery: new leader serving writes within [X] s of killing the old one.
-- Throughput: writes/s and p99 on 3 nodes of [instance type] vs [etcd or Kafka-compatible broker].
-- Durability: zero acknowledged writes lost across [N] power-loss simulations.
-- Operations: zero-downtime rolling upgrade of a 3-node cluster.
+- Simulated schedules: 1 million with zero reported violations after fixes. [Per-profile JSON](../../BENCHMARKS.md#million-seed-simulator-run-virtual-time)
+- Bug findings include seeds and other reproducers. [Bug write-up](../bugs-found.md)
+- Recovery: new leader serving writes within 0.322 s in the measured Linux run. [Recovery JSON](../../results/m7/strata-recovery.json)
+- Throughput: writes/s and p99 on 3 nodes of AWS `i4i.xlarge` against etcd for KV and Redpanda for the log. [Strata KV JSON](../../results/m7/strata-kv-write-c16.json) · [etcd KV JSON](../../results/m7/etcd-kv-write-c16.json) · [Strata log JSON](../../results/m7/strata-log-produce-c16.json) · [Redpanda log JSON](../../results/m7/redpanda-log-produce-c16.json)
+- Durability: zero acknowledged writes lost across 10,000 power-loss simulations. [Power-loss JSON](../../results/m7/power-loss-0-9999.json)
+- Operations: three-node rolling upgrade with zero failed writes and zero lost acknowledged writes within the measured retry budget. [Kind upgrade JSON](../../results/m8/upgrade-0178002-to-HEAD-mac.json)
