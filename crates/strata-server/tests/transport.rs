@@ -3,11 +3,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use futures_util::StreamExt;
 use strata_core::Network;
 use strata_proto::v1::peer_server::{Peer, PeerServer};
 use strata_proto::v1::{Member, PeerAck, PeerMessage};
-use strata_server::TcpNetwork;
-use tokio::net::TcpListener;
+use strata_server::{TcpNetwork, tcp_incoming};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tonic::transport::Server;
 use tonic::transport::server::TcpIncoming;
@@ -41,7 +42,7 @@ async fn peer_sends_are_pipelined_under_high_rtt() {
                     delay: Duration::from_millis(120),
                     received,
                 }))
-                .serve_with_incoming_shutdown(TcpIncoming::from(listener), async move {
+                .serve_with_incoming_shutdown(tcp_incoming(listener), async move {
                     let _ = signal.changed().await;
                 })
                 .await;
@@ -71,4 +72,23 @@ async fn peer_sends_are_pipelined_under_high_rtt() {
         count, 8,
         "only {count}/8 messages delivered within {elapsed:?}; peer sends are serialized"
     );
+}
+
+#[tokio::test]
+async fn accepted_client_and_peer_sockets_set_tcp_nodelay() {
+    let raw_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let raw_addr = raw_listener.local_addr().unwrap();
+    let mut raw = TcpIncoming::from(raw_listener);
+    let _raw_conn = TcpStream::connect(raw_addr).await.unwrap();
+    let raw_accepted = raw.next().await.unwrap().unwrap();
+    assert!(!raw_accepted.nodelay().unwrap());
+
+    for _ in ["client", "peer"] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut incoming = tcp_incoming(listener);
+        let _conn = TcpStream::connect(addr).await.unwrap();
+        let accepted = incoming.next().await.unwrap().unwrap();
+        assert!(accepted.nodelay().unwrap());
+    }
 }

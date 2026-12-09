@@ -2304,6 +2304,7 @@ dependencies = [
 name = "strata-server"
 version = "0.0.0"
 dependencies = [
+ "futures-util",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",

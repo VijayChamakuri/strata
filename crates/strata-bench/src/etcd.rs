@@ -37,6 +37,7 @@ impl EtcdDriver {
         for addr in &endpoints {
             let endpoint = Endpoint::from_shared(format!("http://{addr}"))
                 .map_err(|e| format!("invalid endpoint {addr}: {e}"))?
+                .tcp_nodelay(true)
                 .connect_timeout(CONNECT_TIMEOUT)
                 .timeout(REQUEST_TIMEOUT);
             channels.push(endpoint.connect_lazy());

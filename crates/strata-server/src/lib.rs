@@ -13,4 +13,4 @@ pub use cluster::{ClusterConfig, ClusterNode, broker_client, client as cluster_c
 pub use disk::FsDisk;
 pub use node::{append, health, read, serve};
 pub use trace::Tracing;
-pub use transport::TcpNetwork;
+pub use transport::{TcpNetwork, tcp_incoming};

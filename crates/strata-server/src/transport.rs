@@ -6,13 +6,19 @@ use strata_core::{Envelope, Network, NodeId};
 use strata_proto::v1::peer_client::PeerClient;
 use strata_proto::v1::peer_server::Peer;
 use strata_proto::v1::{Member, PeerAck, PeerMessage};
+use tokio::net::TcpListener;
 use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc::{Sender, channel};
 use tonic::transport::Endpoint;
+use tonic::transport::server::TcpIncoming;
 use tonic::{Request, Response, Status};
 
 use crate::cluster::Event;
+
+pub fn tcp_incoming(listener: TcpListener) -> TcpIncoming {
+    TcpIncoming::from(listener).with_nodelay(Some(true))
+}
 
 const PEER_QUEUE: usize = 32;
 const PEER_IN_FLIGHT: usize = 16;
@@ -53,6 +59,7 @@ impl TcpNetwork {
             let _runtime = self.runtime.enter();
             let endpoint = Endpoint::from_shared(format!("http://{}", self.addrs.get(&to)?))
                 .ok()?
+                .tcp_nodelay(true)
                 .connect_timeout(Duration::from_millis(1000))
                 .timeout(Duration::from_millis(1000));
             let client = PeerClient::new(endpoint.connect_lazy());
