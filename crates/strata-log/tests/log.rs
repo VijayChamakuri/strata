@@ -210,6 +210,15 @@ fn offset_at_or_below_its_predecessor_is_an_error() {
 }
 
 #[test]
+fn a_record_at_the_largest_offset_is_refused_as_corrupt() {
+    let mut disk = SimDisk::default();
+    disk.append(&segment_name(0), &frame(u64::MAX, b"x"))
+        .unwrap();
+    let err = Log::open(disk, config(FsyncPolicy::Always)).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+}
+
+#[test]
 fn explicit_offsets_keep_their_gaps_across_reopen() {
     let mut log = Log::open(SimDisk::default(), config(FsyncPolicy::Always)).unwrap();
     for offset in [3, 4, 9, 20, 21, 40] {

@@ -138,8 +138,13 @@ impl<D: Disk> Log<D> {
             while position < data.len() {
                 match parse_frame(&data, position) {
                     Frame::Valid { len, offset } => {
-                        if offset < base || index.last().is_some_and(|e| offset <= e.offset) {
-                            return Err(corrupt(name, position as u64, "offset out of order"));
+                        let ordered = index.last().is_none_or(|e| offset > e.offset);
+                        if offset < base || offset == u64::MAX || !ordered {
+                            return Err(corrupt(
+                                name,
+                                position as u64,
+                                "offset out of range or order",
+                            ));
                         }
                         index.push(Entry {
                             offset,
