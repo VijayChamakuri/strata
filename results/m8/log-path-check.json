@@ -1,0 +1,138 @@
+{
+  "label": "Local Linux VM development check",
+  "environment": {
+    "virtualization": "Colima on Apple M2",
+    "os": "linux",
+    "arch": "aarch64",
+    "kernel": "6.8.0-117-generic",
+    "vcpus": 2,
+    "memory_gib": 4,
+    "storage": "VM-local ext4",
+    "network": "loopback",
+    "nodes": 3
+  },
+  "workload": {
+    "name": "log-produce",
+    "clients": 16,
+    "partitions": 3,
+    "value_bytes": 1024,
+    "warmup_s": 10,
+    "measure_s": 60,
+    "group_commit": "on",
+    "fsync": "always",
+    "fresh_data_per_run": true,
+    "injected_faults": false
+  },
+  "measurement": "Client rates and latency cover the 60 s measurement interval. Metrics span warmup through client exit, including in-flight retries. Counters are summed across nodes. Leader changes exclude the initial election and are reported separately for each observer. Catch-up requires equal applied and commit indexes on all three nodes within 30 s of client exit.",
+  "before": {
+    "git_sha": "89c4d37a0f9374de8a16ed774359e86cb972aa24",
+    "result": {
+      "errors": 6746,
+      "errors_by_kind": {
+        "grpc:Unavailable": 34,
+        "strata:NotLeader": 6712
+      },
+      "latency_ms": {
+        "max": 5840.895,
+        "min": 0.827,
+        "p50": 2.307,
+        "p99": 10.927,
+        "p999": 434.431
+      },
+      "ops": 104717,
+      "ops_per_s": 1745.2833333333333
+    },
+    "load_end": {
+      "elapsed_s": 75.249,
+      "install_snapshot_rpc_attempts": 149,
+      "ship_calls": 149,
+      "ship_total_seconds": 58.110036277,
+      "ship_max_seconds": 1.923709835,
+      "largest_snapshot_bytes": 166817059,
+      "leader_changes_by_node": [
+        46,
+        46,
+        46
+      ],
+      "term_by_node": [
+        196,
+        201,
+        196
+      ],
+      "applied_index_by_node": [
+        158251,
+        157733,
+        158250
+      ],
+      "commit_index_by_node": [
+        158251,
+        157733,
+        158250
+      ],
+      "partition_log_bytes_by_node": [
+        [
+          56099219,
+          56108792,
+          56100283
+        ],
+        [
+          55925787,
+          55932168,
+          55926851
+        ],
+        [
+          56099219,
+          56108792,
+          56100283
+        ]
+      ]
+    },
+    "after_catch_up_wait": {
+      "elapsed_s": 105.508,
+      "install_snapshot_rpc_attempts": 218,
+      "ship_calls": 218,
+      "ship_total_seconds": 96.092828801,
+      "ship_max_seconds": 1.923709835,
+      "largest_snapshot_bytes": 166817059,
+      "leader_changes_by_node": [
+        82,
+        82,
+        82
+      ],
+      "term_by_node": [
+        347,
+        352,
+        347
+      ],
+      "applied_index_by_node": [
+        158288,
+        157733,
+        158288
+      ],
+      "commit_index_by_node": [
+        158288,
+        157733,
+        158288
+      ],
+      "partition_log_bytes_by_node": [
+        [
+          56099219,
+          56108792,
+          56100283
+        ],
+        [
+          55925787,
+          55932168,
+          55926851
+        ],
+        [
+          56099219,
+          56108792,
+          56100283
+        ]
+      ]
+    },
+    "catch_up_wait_s": 30.259,
+    "follower_failed_to_catch_up": true
+  }
+}
