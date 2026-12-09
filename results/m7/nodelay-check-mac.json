@@ -1,0 +1,69 @@
+{
+  "label": "Mac development check (native macOS loopback + Mac-hosted Colima Linux VM); not comparable to AWS Linux results",
+  "workload": "kv-read",
+  "clients": 16,
+  "value_bytes": 256,
+  "warmup_s": 2,
+  "measure_s": 10,
+  "base_git_sha": "bec18e17e9cb3244b539e45ea68236ae79654774",
+  "cause": "tonic::transport::server::TcpIncoming::from(listener) leaves nodelay=None (Nagle enabled), colliding with Linux 40 ms TCP delayed ACK; macOS lo0 (net.inet.tcp.delayed_ack=3) suppresses delayed ACK on loopback.",
+  "macos_native": {
+    "os": "macos",
+    "arch": "aarch64",
+    "kernel": "27.3.0",
+    "cpu": "Apple M2",
+    "before": {
+      "errors": 0,
+      "latency_ms": {
+        "max": 28.207,
+        "min": 0.206,
+        "p50": 0.937,
+        "p99": 1.989,
+        "p999": 3.167
+      },
+      "ops": 163146,
+      "ops_per_s": 16314.6
+    },
+    "after": {
+      "errors": 0,
+      "latency_ms": {
+        "max": 22.239,
+        "min": 0.186,
+        "p50": 0.928,
+        "p99": 1.938,
+        "p999": 5.371
+      },
+      "ops": 164587,
+      "ops_per_s": 16458.7
+    }
+  },
+  "linux_colima_on_mac": {
+    "os": "linux",
+    "arch": "aarch64",
+    "kernel": "6.8.0-117-generic",
+    "before": {
+      "errors": 0,
+      "latency_ms": {
+        "max": 48.095,
+        "min": 1.492,
+        "p50": 42.783,
+        "p99": 46.335,
+        "p999": 47.999
+      },
+      "ops": 3732,
+      "ops_per_s": 373.2
+    },
+    "after": {
+      "errors": 0,
+      "latency_ms": {
+        "max": 10.535,
+        "min": 0.185,
+        "p50": 1.294,
+        "p99": 4.995,
+        "p999": 6.867
+      },
+      "ops": 105164,
+      "ops_per_s": 10516.4
+    }
+  }
+}

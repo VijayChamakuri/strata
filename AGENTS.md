@@ -26,6 +26,9 @@ cargo run -p strata-server -- append 127.0.0.1:7101 hello
 cargo run -p strata-server -- read 127.0.0.1:7101 0 10
 scripts/e2e.sh all
 scripts/chaos.sh all
+scripts/tlc.sh
+scripts/m7-cost.sh
+STRATA_M7_MAX_USD=8 scripts/m7-cloud.sh
 docker compose up -d
 ```
 
@@ -56,6 +59,7 @@ The toolchain is pinned in `rust-toolchain.toml`. `protoc` is vendored; no syste
 - Never merge, tag or release.
 - No secrets. `.env` is gitignored; `.env.example` holds only variables the code reads, with empty secret values.
 - Never invent a number. Published numbers come only from JSON in `results/`.
+- Cloud runs (`scripts/m7-cloud.sh`) require `STRATA_M7_MAX_USD`, price live via `scripts/m7-cost.sh`, and destroy all AWS resources on exit; never run `terraform apply` without explicit approval.
 - Deliberate bugs live behind `injected-*` cargo features, are always labeled injected and are never counted as found. Each real found bug gets `seeds/mX/SEED.md`, its own `fix(...)` commit and a replay test.
 - Pin third-party GitHub Actions by full commit SHA with a version comment.
 - Use only the ports allocated in ADR 0001.
@@ -63,4 +67,4 @@ The toolchain is pinned in `rust-toolchain.toml`. `protoc` is vendored; no syste
 
 ## Current state
 
-M6 merged: operator, kind e2e, Chaos Mesh, metrics, tracing, runbook; runs in results/m6/.
+M7 merged: Linux benchmarks, TLA+, million-seed run; runs in results/m7/.

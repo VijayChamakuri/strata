@@ -32,13 +32,12 @@ use strata_raft::{Input, Output, Raft, RaftConfig, Role};
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
-use tonic::transport::server::TcpIncoming;
 use tonic::transport::{Channel, Endpoint, Server};
 use tonic::{Request, Response, Status};
 
 use crate::metrics::{self, Metrics};
 use crate::node::NodeService;
-use crate::transport::{PeerService, TcpNetwork};
+use crate::transport::{PeerService, TcpNetwork, tcp_incoming};
 use crate::{FsDisk, SystemClock};
 
 const TICK_MS: u64 = 10;
@@ -627,7 +626,7 @@ impl ClusterNode {
             .add_service(NodeServer::new(NodeService { node_id: config.id }))
             .add_service(ClusterServer::new(api.clone()))
             .add_service(BrokerServer::new(api))
-            .serve_with_incoming_shutdown(TcpIncoming::from(client), async move {
+            .serve_with_incoming_shutdown(tcp_incoming(client), async move {
                 let _ = client_signal.changed().await;
             });
         let peer_server = Server::builder()
@@ -636,7 +635,7 @@ impl ClusterNode {
                 inbound: inbound_tx,
                 events: events_tx.clone(),
             }))
-            .serve_with_incoming_shutdown(TcpIncoming::from(peer), async move {
+            .serve_with_incoming_shutdown(tcp_incoming(peer), async move {
                 let _ = peer_signal.changed().await;
             });
         let metrics_server = async move {
@@ -681,6 +680,7 @@ impl ClusterNode {
 
 fn channel(addr: &str) -> Result<Channel, Box<dyn Error>> {
     let endpoint = Endpoint::from_shared(format!("http://{addr}"))?
+        .tcp_nodelay(true)
         .connect_timeout(Duration::from_millis(200))
         .timeout(Duration::from_millis(1000));
     Ok(endpoint.connect_lazy())

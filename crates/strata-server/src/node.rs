@@ -11,11 +11,11 @@ use strata_proto::v1::{
     AppendRequest, AppendResponse, HealthRequest, HealthResponse, ReadRequest, ReadResponse, Record,
 };
 use tokio::net::TcpListener;
-use tonic::transport::server::TcpIncoming;
 use tonic::transport::{Channel, Server};
 use tonic::{Request, Response, Status};
 
 use crate::FsDisk;
+use crate::transport::tcp_incoming;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -80,12 +80,13 @@ pub async fn serve(
     Server::builder()
         .add_service(NodeServer::new(NodeService { node_id }))
         .add_service(LogServer::new(LogService { log }))
-        .serve_with_incoming(TcpIncoming::from(listener))
+        .serve_with_incoming(tcp_incoming(listener))
         .await
 }
 
 async fn channel(addr: &str) -> Result<Channel, Box<dyn Error>> {
     Ok(Channel::from_shared(format!("http://{addr}"))?
+        .tcp_nodelay(true)
         .connect()
         .await?)
 }
