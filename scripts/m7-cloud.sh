@@ -13,6 +13,7 @@ WARMUP_S="${STRATA_M7_WARMUP_S:-10}"
 MEASURE_S="${STRATA_M7_MEASURE_S:-60}"
 CONSUME_RATE="${STRATA_M7_CONSUME_RATE:-1000}"
 RECOVERY_KILLS="${STRATA_M7_RECOVERY_KILLS:-20}"
+ONLY_MODE="${STRATA_M7_ONLY:-all}"
 
 if [ -z "${STRATA_M7_MAX_USD:-}" ]; then
   echo "error: STRATA_M7_MAX_USD must be set before running cloud benchmarks" >&2
@@ -357,35 +358,62 @@ echo "=== Phase 1/3: Strata ==="
 setup_strata_node "$S1_PUB" 1 "$S1_PRIV"
 setup_strata_node "$S2_PUB" 2 "$S2_PRIV"
 setup_strata_node "$S3_PUB" 3 "$S3_PRIV"
-for h in "$S1_PUB" "$S2_PUB" "$S3_PUB"; do
-  run_ssh "$h" "rm -rf /data/strata && /usr/local/bin/start-strata.sh"
-done
-sleep 3
+
+reset_strata() {
+  for h in "$S1_PUB" "$S2_PUB" "$S3_PUB"; do
+    stop_service_pid "$h" strata
+    run_ssh "$h" "rm -rf /data/strata && /usr/local/bin/start-strata.sh"
+  done
+  sleep 3
+}
 
 STRATA_SETTINGS='{"fsync":"always","group_commit":"on","metrics":"off","tracing":"off","nodes":3}'
-run_ssh_script "$C_PUB" "$STRATA_ENDPOINTS" "$GIT_SHA" "$GIT_DIRTY" "$STRATA_SETTINGS" "$INSTANCE_TYPE" "$AWS_REGION" "$DISK_DESC" "$WARMUP_S" "$MEASURE_S" "$CONSUME_RATE" "$RECOVERY_KILLS" <<'REMOTE'
+if [ "$ONLY_MODE" = "all" ]; then
+  reset_strata
+  run_ssh_script "$C_PUB" "$STRATA_ENDPOINTS" "$GIT_SHA" "$GIT_DIRTY" "$STRATA_SETTINGS" "$INSTANCE_TYPE" "$AWS_REGION" "$DISK_DESC" "$WARMUP_S" "$MEASURE_S" <<'REMOTE'
 set -euo pipefail
-EP="$1"; VER="$2"; DIRTY="$3"; CFG="$4"; ITYPE="$5"; REG="$6"; DISK="$7"; W="$8"; M="$9"; RATE="${10}"; KILLS="${11}"
+EP="$1"; VER="$2"; DIRTY="$3"; CFG="$4"; ITYPE="$5"; REG="$6"; DISK="$7"; W="$8"; M="$9"
 export STRATA_GIT_SHA="$VER" STRATA_GIT_DIRTY="$DIRTY"
 COMMON=(--system strata --endpoints "$EP" --system-version "$VER" --fsync-setting "always (group_commit=on)" --settings "$CFG" --instance-type "$ITYPE" --region "$REG" --disk "$DISK" --warmup-s "$W" --measure-s "$M")
 for c in 1 16 64; do
-  strata-bench "${COMMON[@]}" --workload kv-write --clients "$c" --value-bytes 256 --out "/data/results/strata-kv-write-c${c}.json"
+  strata-bench "${COMMON[@]}" --workload kv-write --clients "$c" --value-bytes 256 --out "/data/results/strata-kv-write-c${c}.json" || echo "WARN: strata kv-write c${c} failed"
 done
 for c in 16 64; do
-  strata-bench "${COMMON[@]}" --workload kv-read --clients "$c" --value-bytes 256 --out "/data/results/strata-kv-read-c${c}.json"
+  strata-bench "${COMMON[@]}" --workload kv-read --clients "$c" --value-bytes 256 --out "/data/results/strata-kv-read-c${c}.json" || echo "WARN: strata kv-read c${c} failed"
 done
-for c in 1 16 64; do
-  strata-bench "${COMMON[@]}" --workload log-produce --topic "prod-c${c}" --partitions 3 --clients "$c" --value-bytes 1024 --out "/data/results/strata-log-produce-c${c}.json"
+for c in 1 16; do
+  strata-bench "${COMMON[@]}" --workload log-produce --topic "prod-c${c}" --partitions 3 --clients "$c" --value-bytes 1024 --out "/data/results/strata-log-produce-c${c}.json" || echo "WARN: strata log-produce c${c} failed"
 done
-strata-bench "${COMMON[@]}" --workload log-consume --topic "cons" --partitions 3 --rate "$RATE" --value-bytes 1024 --out "/data/results/strata-log-consume.json"
+REMOTE
+fi
+
+reset_strata
+run_ssh_script "$C_PUB" "$STRATA_ENDPOINTS" "$GIT_SHA" "$GIT_DIRTY" "$STRATA_SETTINGS" "$INSTANCE_TYPE" "$AWS_REGION" "$DISK_DESC" "$WARMUP_S" "$MEASURE_S" <<'REMOTE'
+set -euo pipefail
+EP="$1"; VER="$2"; DIRTY="$3"; CFG="$4"; ITYPE="$5"; REG="$6"; DISK="$7"; W="$8"; M="$9"
+export STRATA_GIT_SHA="$VER" STRATA_GIT_DIRTY="$DIRTY"
+strata-bench --system strata --endpoints "$EP" --system-version "$VER" \
+  --fsync-setting "always (group_commit=on)" --settings "$CFG" \
+  --instance-type "$ITYPE" --region "$REG" --disk "$DISK" \
+  --warmup-s "$W" --measure-s "$M" \
+  --workload log-produce --topic "prod-c64" --partitions 3 --clients 64 --value-bytes 1024 \
+  --out "/data/results/strata-log-produce-c64.json" || echo "WARN: strata log-produce c64 failed"
 REMOTE
 
-for h in "$S1_PUB" "$S2_PUB" "$S3_PUB"; do
-  stop_service_pid "$h" strata
-  run_ssh "$h" "rm -rf /data/strata && /usr/local/bin/start-strata.sh"
-done
-sleep 3
+reset_strata
+run_ssh_script "$C_PUB" "$STRATA_ENDPOINTS" "$GIT_SHA" "$GIT_DIRTY" "$STRATA_SETTINGS" "$INSTANCE_TYPE" "$AWS_REGION" "$DISK_DESC" "$WARMUP_S" "$MEASURE_S" "$CONSUME_RATE" <<'REMOTE'
+set -euo pipefail
+EP="$1"; VER="$2"; DIRTY="$3"; CFG="$4"; ITYPE="$5"; REG="$6"; DISK="$7"; W="$8"; M="$9"; RATE="${10}"
+export STRATA_GIT_SHA="$VER" STRATA_GIT_DIRTY="$DIRTY"
+strata-bench --system strata --endpoints "$EP" --system-version "$VER" \
+  --fsync-setting "always (group_commit=on)" --settings "$CFG" \
+  --instance-type "$ITYPE" --region "$REG" --disk "$DISK" \
+  --warmup-s "$W" --measure-s "$M" \
+  --workload log-consume --topic "cons" --partitions 3 --rate "$RATE" --value-bytes 1024 \
+  --out "/data/results/strata-log-consume.json" || echo "WARN: strata log-consume failed"
+REMOTE
 
+reset_strata
 run_ssh_script "$C_PUB" "$STRATA_ENDPOINTS" "$GIT_SHA" "$GIT_DIRTY" "$STRATA_SETTINGS" "$INSTANCE_TYPE" "$AWS_REGION" "$DISK_DESC" "$WARMUP_S" "$MEASURE_S" "$RECOVERY_KILLS" <<'REMOTE'
 set -euo pipefail
 EP="$1"; VER="$2"; DIRTY="$3"; CFG="$4"; ITYPE="$5"; REG="$6"; DISK="$7"; W="$8"; M="$9"; KILLS="${10}"
@@ -397,7 +425,7 @@ strata-bench --system strata --endpoints "$EP" --system-version "$VER" \
   --workload recovery --clients 16 --value-bytes 256 --kills "$KILLS" \
   --kill-cmd "/tmp/m7-kill.sh strata {endpoint}" \
   --restart-cmd "/tmp/m7-restart.sh strata {endpoint}" \
-  --out "/data/results/strata-recovery.json"
+  --out "/data/results/strata-recovery.json" || echo "WARN: strata recovery failed"
 REMOTE
 
 for h in "$S1_PUB" "$S2_PUB" "$S3_PUB"; do
@@ -405,7 +433,7 @@ for h in "$S1_PUB" "$S2_PUB" "$S3_PUB"; do
   run_ssh "$h" "rm -rf /data/strata"
 done
 mkdir -p "${ROOT}/results/m7"
-scp "${SSH_OPTS[@]}" "ubuntu@${C_PUB}:/data/results/strata-*.json" "${ROOT}/results/m7/"
+scp "${SSH_OPTS[@]}" "ubuntu@${C_PUB}:/data/results/strata-*.json" "${ROOT}/results/m7/" || true
 
 echo "=== Phase 2/3: etcd ${ETCD_VERSION} ==="
 setup_etcd_node "$S1_PUB" 1 "$S1_PRIV"
@@ -423,10 +451,10 @@ EP="$1"; VER="$2"; SHA="$3"; DIRTY="$4"; CFG="$5"; ITYPE="$6"; REG="$7"; DISK="$
 export STRATA_GIT_SHA="$SHA" STRATA_GIT_DIRTY="$DIRTY"
 COMMON=(--system etcd --endpoints "$EP" --system-version "$VER" --fsync-setting "default (per-commit)" --settings "$CFG" --instance-type "$ITYPE" --region "$REG" --disk "$DISK" --warmup-s "$W" --measure-s "$M")
 for c in 1 16 64; do
-  strata-bench "${COMMON[@]}" --workload kv-write --clients "$c" --value-bytes 256 --out "/data/results/etcd-kv-write-c${c}.json"
+  strata-bench "${COMMON[@]}" --workload kv-write --clients "$c" --value-bytes 256 --out "/data/results/etcd-kv-write-c${c}.json" || echo "WARN: etcd kv-write c${c} failed"
 done
 for c in 16 64; do
-  strata-bench "${COMMON[@]}" --workload kv-read --clients "$c" --value-bytes 256 --out "/data/results/etcd-kv-read-c${c}.json"
+  strata-bench "${COMMON[@]}" --workload kv-read --clients "$c" --value-bytes 256 --out "/data/results/etcd-kv-read-c${c}.json" || echo "WARN: etcd kv-read c${c} failed"
 done
 REMOTE
 
@@ -447,14 +475,14 @@ strata-bench --system etcd --endpoints "$EP" --system-version "$VER" \
   --workload recovery --clients 16 --value-bytes 256 --kills "$KILLS" \
   --kill-cmd "/tmp/m7-kill.sh etcd {endpoint}" \
   --restart-cmd "/tmp/m7-restart.sh etcd {endpoint}" \
-  --out "/data/results/etcd-recovery.json"
+  --out "/data/results/etcd-recovery.json" || echo "WARN: etcd recovery failed"
 REMOTE
 
 for h in "$S1_PUB" "$S2_PUB" "$S3_PUB"; do
   stop_service_pid "$h" etcd
   run_ssh "$h" "rm -rf /data/etcd"
 done
-scp "${SSH_OPTS[@]}" "ubuntu@${C_PUB}:/data/results/etcd-*.json" "${ROOT}/results/m7/"
+scp "${SSH_OPTS[@]}" "ubuntu@${C_PUB}:/data/results/etcd-*.json" "${ROOT}/results/m7/" || true
 
 echo "=== Phase 3/3: Redpanda ${REDPANDA_VERSION} ==="
 start_redpanda_node() {
@@ -465,40 +493,10 @@ ID="$1"; PRIV="$2"; S1="$3"; S2="$4"; S3="$5"
 sudo rm -rf /data/redpanda
 sudo mkdir -p /data/redpanda
 sudo chown -R redpanda:redpanda /data/redpanda
-sudo tee /etc/redpanda/redpanda.yaml >/dev/null <<EOF
-redpanda:
-  data_directory: /data/redpanda
-  node_id: ${ID}
-  seed_servers:
-    - host:
-        address: ${S1}
-        port: 33145
-    - host:
-        address: ${S2}
-        port: 33145
-    - host:
-        address: ${S3}
-        port: 33145
-  rpc_server:
-    address: 0.0.0.0
-    port: 33145
-  advertised_rpc_api:
-    address: ${PRIV}
-    port: 33145
-  kafka_api:
-    - address: 0.0.0.0
-      port: 9092
-  advertised_kafka_api:
-    - address: ${PRIV}
-      port: 9092
-  admin:
-    - address: 0.0.0.0
-      port: 9644
-  developer_mode: false
-rpk:
-  enable_usage_stats: false
-  overprovisioned: false
-EOF
+sudo rpk redpanda config bootstrap --self "${PRIV}" --ips "${S1},${S2},${S3}"
+sudo rpk redpanda config set redpanda.data_directory /data/redpanda
+sudo rpk redpanda config set redpanda.developer_mode false
+sudo rpk redpanda config set rpk.enable_usage_stats false
 sudo rpk iotune --duration 10s --out /etc/redpanda/io-config.yaml || true
 IO_FLAG=""
 if [ -f /etc/redpanda/io-config.yaml ]; then
@@ -536,9 +534,9 @@ EP="$1"; VER="$2"; SHA="$3"; DIRTY="$4"; CFG="$5"; ITYPE="$6"; REG="$7"; DISK="$
 export STRATA_GIT_SHA="$SHA" STRATA_GIT_DIRTY="$DIRTY"
 COMMON=(--system redpanda --endpoints "$EP" --system-version "$VER" --fsync-setting "write_caching_default=false, acks=all" --settings "$CFG" --instance-type "$ITYPE" --region "$REG" --disk "$DISK" --warmup-s "$W" --measure-s "$M")
 for c in 1 16 64; do
-  strata-bench "${COMMON[@]}" --workload log-produce --topic "prod-c${c}" --partitions 3 --clients "$c" --value-bytes 1024 --out "/data/results/redpanda-log-produce-c${c}.json"
+  strata-bench "${COMMON[@]}" --workload log-produce --topic "prod-c${c}" --partitions 3 --clients "$c" --value-bytes 1024 --out "/data/results/redpanda-log-produce-c${c}.json" || echo "WARN: redpanda log-produce c${c} failed"
 done
-strata-bench "${COMMON[@]}" --workload log-consume --topic "cons" --partitions 3 --rate "$RATE" --value-bytes 1024 --out "/data/results/redpanda-log-consume.json"
+strata-bench "${COMMON[@]}" --workload log-consume --topic "cons" --partitions 3 --rate "$RATE" --value-bytes 1024 --out "/data/results/redpanda-log-consume.json" || echo "WARN: redpanda log-consume failed"
 REMOTE
 
 for h in "$S1_PUB" "$S2_PUB" "$S3_PUB"; do
@@ -547,5 +545,5 @@ for h in "$S1_PUB" "$S2_PUB" "$S3_PUB"; do
 done
 
 mkdir -p "${ROOT}/results/m7"
-scp "${SSH_OPTS[@]}" "ubuntu@${C_PUB}:/data/results/*.json" "${ROOT}/results/m7/"
+scp "${SSH_OPTS[@]}" "ubuntu@${C_PUB}:/data/results/*.json" "${ROOT}/results/m7/" || true
 echo "Copied cloud benchmark JSONs to ${ROOT}/results/m7/"
