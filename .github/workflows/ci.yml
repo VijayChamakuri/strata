@@ -17,9 +17,9 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
-      - run: cargo test -p strata-sim --features strata-raft/injected-commit-without-majority --test injected
-      - run: cargo test -p strata-sim --features strata-raft/injected-read-without-quorum --test injected_read
-      - run: cargo test -p strata-sim --features strata-broker/injected-commit-stale-generation --test injected_generation
+      - run: cargo test -p strata-raftlog-sim --features strata-raft/injected-commit-without-majority --test injected
+      - run: cargo test -p strata-raftlog-sim --features strata-raft/injected-read-without-quorum --test injected_read
+      - run: cargo test -p strata-raftlog-sim --features strata-broker/injected-commit-stale-generation --test injected_generation
 
   fuzz:
     runs-on: ubuntu-latest

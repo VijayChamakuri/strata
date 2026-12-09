@@ -49,11 +49,11 @@ Verification: 1,000,000 simulated seeds with 0 violations (999,990 ok, 10 `topic
 
 ```sh
 cargo test --workspace
-cargo run -p strata-server -- serve
-cargo run -p strata-server -- health 127.0.0.1:7101
-cargo run -p strata-server -- append 127.0.0.1:7101 hello
-cargo run -p strata-server -- read 127.0.0.1:7101 0 10
-cargo run -p strata-sim --release --example run_seeds -- --profile faults --from 0 --count 100 --millis 10000 --out /tmp/strata-seeds.json
+cargo run -p strata-raftlog-server -- serve
+cargo run -p strata-raftlog-server -- health 127.0.0.1:7101
+cargo run -p strata-raftlog-server -- append 127.0.0.1:7101 hello
+cargo run -p strata-raftlog-server -- read 127.0.0.1:7101 0 10
+cargo run -p strata-raftlog-sim --release --example run_seeds -- --profile faults --from 0 --count 100 --millis 10000 --out /tmp/strata-seeds.json
 ```
 
 ## Run a 3-node cluster
@@ -61,14 +61,14 @@ cargo run -p strata-sim --release --example run_seeds -- --profile faults --from
 Run each node in its own terminal. `STRATA_PEER_ADDR` defaults to the node's own entry in `STRATA_PEERS`.
 
 ```sh
-STRATA_NODE_ID=1 STRATA_CLIENT_ADDR=127.0.0.1:7101 STRATA_DATA_DIR=./data/node-1 STRATA_PEERS=1=127.0.0.1:7111,2=127.0.0.1:7112,3=127.0.0.1:7113 cargo run -p strata-server -- serve
-STRATA_NODE_ID=2 STRATA_CLIENT_ADDR=127.0.0.1:7102 STRATA_DATA_DIR=./data/node-2 STRATA_PEERS=1=127.0.0.1:7111,2=127.0.0.1:7112,3=127.0.0.1:7113 cargo run -p strata-server -- serve
-STRATA_NODE_ID=3 STRATA_CLIENT_ADDR=127.0.0.1:7103 STRATA_DATA_DIR=./data/node-3 STRATA_PEERS=1=127.0.0.1:7111,2=127.0.0.1:7112,3=127.0.0.1:7113 cargo run -p strata-server -- serve
-cargo run -p strata-server -- kv put 127.0.0.1:7101 color blue
-cargo run -p strata-server -- kv get 127.0.0.1:7101 color
-cargo run -p strata-server -- topic create 127.0.0.1:7101 orders 3 delete
-cargo run -p strata-server -- produce 127.0.0.1:7101 orders user-7 hello
-cargo run -p strata-server -- consume 127.0.0.1:7101 billing orders
+STRATA_NODE_ID=1 STRATA_CLIENT_ADDR=127.0.0.1:7101 STRATA_DATA_DIR=./data/node-1 STRATA_PEERS=1=127.0.0.1:7111,2=127.0.0.1:7112,3=127.0.0.1:7113 cargo run -p strata-raftlog-server -- serve
+STRATA_NODE_ID=2 STRATA_CLIENT_ADDR=127.0.0.1:7102 STRATA_DATA_DIR=./data/node-2 STRATA_PEERS=1=127.0.0.1:7111,2=127.0.0.1:7112,3=127.0.0.1:7113 cargo run -p strata-raftlog-server -- serve
+STRATA_NODE_ID=3 STRATA_CLIENT_ADDR=127.0.0.1:7103 STRATA_DATA_DIR=./data/node-3 STRATA_PEERS=1=127.0.0.1:7111,2=127.0.0.1:7112,3=127.0.0.1:7113 cargo run -p strata-raftlog-server -- serve
+cargo run -p strata-raftlog-server -- kv put 127.0.0.1:7101 color blue
+cargo run -p strata-raftlog-server -- kv get 127.0.0.1:7101 color
+cargo run -p strata-raftlog-server -- topic create 127.0.0.1:7101 orders 3 delete
+cargo run -p strata-raftlog-server -- produce 127.0.0.1:7101 orders user-7 hello
+cargo run -p strata-raftlog-server -- consume 127.0.0.1:7101 billing orders
 ```
 
 `produce` prints the partition and offset. `consume` joins group `billing`, prints every record the group has not committed yet as `partition offset key value`, commits and leaves. A topic created with `compact` keeps only the newest record per key in closed segments.
@@ -80,7 +80,7 @@ A node that is not the leader answers with the leader's id; send the command to 
 Seed 17131 is a real bug the simulator found in M4: a joining node snapshotted an empty membership. It is fixed, and replaying it now passes ([details](seeds/m4/17131.md)):
 
 ```sh
-cargo run -p strata-sim --release --example run_seeds -- --profile membership --from 17131 --count 1 --millis 10000 --out /tmp/strata-replay.json
+cargo run -p strata-raftlog-sim --release --example run_seeds -- --profile membership --from 17131 --count 1 --millis 10000 --out /tmp/strata-replay.json
 ```
 
 M5's real finds are in [seeds/m5](seeds/m5): a torn group-commit batch (`faults` seed 87), a reopened partition log that skipped a sync (`topics` seed 2), voters that never campaigned after restarting from an older snapshot (`membership` seed 8622), a malformed AppendEntries found by the `raft_step` fuzzer, and a segment offset overflow found by the `log_frames` fuzzer.

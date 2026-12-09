@@ -1,8 +1,15 @@
 [package]
-name = "strata-check"
+name = "strata-raftlog-check"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Linearizability checker for concurrent operation histories"
+keywords = ["linearizability", "testing"]
+
+[lib]
+name = "strata_check"
 
 [dev-dependencies]
 proptest.workspace = true

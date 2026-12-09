@@ -11,11 +11,11 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4.13"
 prost = "0.14.6"
-strata-core = { path = "../crates/strata-core" }
-strata-log = { path = "../crates/strata-log" }
-strata-proto = { path = "../crates/strata-proto" }
-strata-raft = { path = "../crates/strata-raft" }
-strata-sim = { path = "../crates/strata-sim" }
+strata-core = { package = "strata-raftlog-core", path = "../crates/strata-core" }
+strata-log = { package = "strata-raftlog-log", path = "../crates/strata-log" }
+strata-proto = { package = "strata-raftlog-proto", path = "../crates/strata-proto" }
+strata-raft = { package = "strata-raftlog-raft", path = "../crates/strata-raft" }
+strata-sim = { package = "strata-raftlog-sim", path = "../crates/strata-sim" }
 
 [workspace]
 

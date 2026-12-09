@@ -1,8 +1,15 @@
 [package]
-name = "strata-kv"
+name = "strata-raftlog-kv"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Replicated key-value state machine with client operation deduplication"
+keywords = ["key-value", "state-machine"]
+
+[lib]
+name = "strata_kv"
 
 [dependencies]
 prost.workspace = true

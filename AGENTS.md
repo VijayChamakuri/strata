@@ -15,15 +15,15 @@ These are the source of truth. Change them in the same PR as any code that depar
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo test -p strata-sim --features strata-raft/injected-commit-without-majority --test injected
-cargo test -p strata-sim --features strata-raft/injected-read-without-quorum --test injected_read
-cargo test -p strata-sim --features strata-broker/injected-commit-stale-generation --test injected_generation
+cargo test -p strata-raftlog-sim --features strata-raft/injected-commit-without-majority --test injected
+cargo test -p strata-raftlog-sim --features strata-raft/injected-read-without-quorum --test injected_read
+cargo test -p strata-raftlog-sim --features strata-broker/injected-commit-stale-generation --test injected_generation
 cargo +nightly-2026-11-20 fuzz run log_frames -- -max_total_time=60
 cargo +nightly-2026-11-20 fuzz run raft_step -- -max_total_time=60
-cargo run -p strata-server -- serve
-cargo run -p strata-server -- health 127.0.0.1:7101
-cargo run -p strata-server -- append 127.0.0.1:7101 hello
-cargo run -p strata-server -- read 127.0.0.1:7101 0 10
+cargo run -p strata-raftlog-server -- serve
+cargo run -p strata-raftlog-server -- health 127.0.0.1:7101
+cargo run -p strata-raftlog-server -- append 127.0.0.1:7101 hello
+cargo run -p strata-raftlog-server -- read 127.0.0.1:7101 0 10
 scripts/e2e.sh all
 scripts/chaos.sh all
 scripts/tlc.sh

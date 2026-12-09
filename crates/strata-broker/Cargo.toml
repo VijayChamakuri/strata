@@ -1,8 +1,15 @@
 [package]
-name = "strata-broker"
+name = "strata-raftlog-broker"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Partitioned log and consumer group state machine for Strata"
+keywords = ["message-broker", "event-streaming"]
+
+[lib]
+name = "strata_broker"
 
 [features]
 injected-commit-stale-generation = []
@@ -17,4 +24,4 @@ strata-proto.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
-strata-sim.workspace = true
+strata-sim = { package = "strata-raftlog-sim", path = "../strata-sim" }

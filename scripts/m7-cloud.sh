@@ -234,7 +234,7 @@ rm -rf /data/src
 mkdir -p /data/src /data/results
 tar -xzf /data/strata.tar.gz -C /data/src
 cd /data/src
-cargo build --release -p strata-server --bin strata -p strata-bench --bin strata-bench
+cargo build --release -p strata-raftlog-server --bin strata -p strata-bench --bin strata-bench
 sudo install -m 0755 target/release/strata /usr/local/bin/strata
 sudo install -m 0755 target/release/strata-bench /usr/local/bin/strata-bench
 REMOTE

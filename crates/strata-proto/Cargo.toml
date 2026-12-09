@@ -1,8 +1,15 @@
 [package]
-name = "strata-proto"
+name = "strata-raftlog-proto"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Protobuf messages and gRPC bindings for the Strata log and KV store"
+keywords = ["grpc", "protobuf"]
+
+[lib]
+name = "strata_proto"
 
 [dependencies]
 prost.workspace = true

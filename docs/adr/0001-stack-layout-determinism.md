@@ -13,6 +13,8 @@ A Rust Cargo workspace under `crates/`:
 
 Later crates arrive with the milestone that needs them: `strata-log` at M1, `strata-raft` at M2 (see ADR 0004), `strata-check` at M3, `strata-operator` at M6.
 
+Published Cargo packages use the `strata-raftlog-` prefix. The Rust library target names and the `strata` executable follow the names above. The benchmark and operator are workspace packages.
+
 ## Determinism
 
 Raft is a synchronous, event-driven state machine in `strata-raft` (ADR 0004): messages, timer ticks and disk completions go in, actions come out (`step(event) -> actions`). `strata-server` is a thin tokio shell that performs real I/O. The simulator drives the same core with a virtual clock, in-memory disk and in-memory network, all seeded from one u64.

@@ -22,12 +22,12 @@ jobs:
       - name: Run 20,000 seeds starting from the run date
         run: |
           from=$(( $(date -u +%s) / 86400 * 20000 ))
-          cargo run -p strata-sim --release --example run_seeds -- --profile "${{ matrix.profile }}" --from "$from" --count 20000 --millis 10000 --out "seeds-${{ matrix.profile }}.json"
+          cargo run -p strata-raftlog-sim --release --example run_seeds -- --profile "${{ matrix.profile }}" --from "$from" --count 20000 --millis 10000 --out "seeds-${{ matrix.profile }}.json"
           jq -e '.violation_count == 0 and .checker.unknown == 0' "seeds-${{ matrix.profile }}.json"
       - name: List the failing seeds with their replay commands
         if: failure()
         run: |
-          jq -r --arg profile "${{ matrix.profile }}" '(.violations[] | "\(.message)\nreplay: cargo run -p strata-sim --release --example run_seeds -- --profile \($profile) --from \(.seed) --count 1 --millis 10000 --out /tmp/replay.json\n"), (.checker.unknown_seeds[] | "seed \(.) profile \($profile): checker unknown\nreplay: cargo run -p strata-sim --release --example run_seeds -- --profile \($profile) --from \(.) --count 1 --millis 10000 --out /tmp/replay.json\n")' "seeds-${{ matrix.profile }}.json" > "failing-seeds-${{ matrix.profile }}.txt"
+          jq -r --arg profile "${{ matrix.profile }}" '(.violations[] | "\(.message)\nreplay: cargo run -p strata-raftlog-sim --release --example run_seeds -- --profile \($profile) --from \(.seed) --count 1 --millis 10000 --out /tmp/replay.json\n"), (.checker.unknown_seeds[] | "seed \(.) profile \($profile): checker unknown\nreplay: cargo run -p strata-raftlog-sim --release --example run_seeds -- --profile \($profile) --from \(.) --count 1 --millis 10000 --out /tmp/replay.json\n")' "seeds-${{ matrix.profile }}.json" > "failing-seeds-${{ matrix.profile }}.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

@@ -1,8 +1,15 @@
 [package]
-name = "strata-server"
+name = "strata-raftlog-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Strata server and command-line client for a Raft-replicated log and KV store"
+keywords = ["raft", "distributed-systems", "key-value", "log"]
+
+[lib]
+name = "strata_server"
 
 [[bin]]
 name = "strata"

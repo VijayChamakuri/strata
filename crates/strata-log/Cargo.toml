@@ -1,8 +1,15 @@
 [package]
-name = "strata-log"
+name = "strata-raftlog-log"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Durable segmented append-only log with CRC-checked recovery"
+keywords = ["log", "storage", "durability"]
+
+[lib]
+name = "strata_log"
 
 [dependencies]
 crc32c.workspace = true
@@ -11,6 +18,6 @@ strata-core.workspace = true
 [dev-dependencies]
 proptest.workspace = true
 serde_json.workspace = true
-strata-server.workspace = true
-strata-sim.workspace = true
+strata-server = { package = "strata-raftlog-server", path = "../strata-server" }
+strata-sim = { package = "strata-raftlog-sim", path = "../strata-sim" }
 tempfile.workspace = true

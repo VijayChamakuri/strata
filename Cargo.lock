@@ -2044,9 +2044,9 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -2081,18 +2081,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2191,7 +2191,7 @@ dependencies = [
 
 [[package]]
 name = "strata-bench"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "bytes",
  "crc32c",
@@ -2200,11 +2200,11 @@ dependencies = [
  "protoc-bin-vendored",
  "serde",
  "serde_json",
- "strata-core",
- "strata-log",
- "strata-proto",
- "strata-raft",
- "strata-server",
+ "strata-raftlog-core",
+ "strata-raftlog-log",
+ "strata-raftlog-proto",
+ "strata-raftlog-raft",
+ "strata-raftlog-server",
  "tempfile",
  "tokio",
  "tonic",
@@ -2213,54 +2213,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "strata-broker"
-version = "0.0.0"
-dependencies = [
- "crc32c",
- "proptest",
- "prost",
- "strata-core",
- "strata-kv",
- "strata-log",
- "strata-proto",
- "strata-sim",
-]
-
-[[package]]
-name = "strata-check"
-version = "0.0.0"
-dependencies = [
- "proptest",
-]
-
-[[package]]
-name = "strata-core"
-version = "0.0.0"
-
-[[package]]
-name = "strata-kv"
-version = "0.0.0"
-dependencies = [
- "prost",
- "strata-proto",
-]
-
-[[package]]
-name = "strata-log"
-version = "0.0.0"
-dependencies = [
- "crc32c",
- "proptest",
- "serde_json",
- "strata-core",
- "strata-server",
- "strata-sim",
- "tempfile",
-]
-
-[[package]]
 name = "strata-operator"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "futures-util",
  "k8s-openapi",
@@ -2268,18 +2222,64 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
- "strata-check",
- "strata-core",
- "strata-proto",
- "strata-server",
+ "strata-raftlog-check",
+ "strata-raftlog-core",
+ "strata-raftlog-proto",
+ "strata-raftlog-server",
  "thiserror",
  "tokio",
  "tonic",
 ]
 
 [[package]]
-name = "strata-proto"
-version = "0.0.0"
+name = "strata-raftlog-broker"
+version = "0.1.0"
+dependencies = [
+ "crc32c",
+ "proptest",
+ "prost",
+ "strata-raftlog-core",
+ "strata-raftlog-kv",
+ "strata-raftlog-log",
+ "strata-raftlog-proto",
+ "strata-raftlog-sim",
+]
+
+[[package]]
+name = "strata-raftlog-check"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
+name = "strata-raftlog-core"
+version = "0.1.0"
+
+[[package]]
+name = "strata-raftlog-kv"
+version = "0.1.0"
+dependencies = [
+ "prost",
+ "strata-raftlog-proto",
+]
+
+[[package]]
+name = "strata-raftlog-log"
+version = "0.1.0"
+dependencies = [
+ "crc32c",
+ "proptest",
+ "serde_json",
+ "strata-raftlog-core",
+ "strata-raftlog-server",
+ "strata-raftlog-sim",
+ "tempfile",
+]
+
+[[package]]
+name = "strata-raftlog-proto"
+version = "0.1.0"
 dependencies = [
  "prost",
  "protoc-bin-vendored",
@@ -2289,20 +2289,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "strata-raft"
-version = "0.0.0"
+name = "strata-raftlog-raft"
+version = "0.1.0"
 dependencies = [
  "crc32c",
  "prost",
- "strata-core",
- "strata-log",
- "strata-proto",
- "strata-sim",
+ "strata-raftlog-core",
+ "strata-raftlog-log",
+ "strata-raftlog-proto",
+ "strata-raftlog-sim",
 ]
 
 [[package]]
-name = "strata-server"
-version = "0.0.0"
+name = "strata-raftlog-server"
+version = "0.1.0"
 dependencies = [
  "futures-util",
  "opentelemetry",
@@ -2311,29 +2311,29 @@ dependencies = [
  "prometheus-client",
  "prost",
  "serde_json",
- "strata-broker",
- "strata-check",
- "strata-core",
- "strata-log",
- "strata-proto",
- "strata-raft",
+ "strata-raftlog-broker",
+ "strata-raftlog-check",
+ "strata-raftlog-core",
+ "strata-raftlog-log",
+ "strata-raftlog-proto",
+ "strata-raftlog-raft",
  "tempfile",
  "tokio",
  "tonic",
 ]
 
 [[package]]
-name = "strata-sim"
-version = "0.0.0"
+name = "strata-raftlog-sim"
+version = "0.1.0"
 dependencies = [
  "prost",
  "serde_json",
- "strata-broker",
- "strata-check",
- "strata-core",
- "strata-log",
- "strata-proto",
- "strata-raft",
+ "strata-raftlog-broker",
+ "strata-raftlog-check",
+ "strata-raftlog-core",
+ "strata-raftlog-log",
+ "strata-raftlog-proto",
+ "strata-raftlog-raft",
 ]
 
 [[package]]
