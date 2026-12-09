@@ -1,0 +1,149 @@
+{
+  "arch": "aarch64",
+  "checker": {
+    "ok": 478,
+    "unknown": 0,
+    "unknown_seeds": [],
+    "violation": 0
+  },
+  "command": [
+    "target/release/examples/run_seeds",
+    "--profile",
+    "topics",
+    "--from",
+    "0",
+    "--count",
+    "500",
+    "--millis",
+    "10000",
+    "--out",
+    "results/m5/injected-generation-topics-0-499.json"
+  ],
+  "commits_accepted": 16165,
+  "commits_rejected": 0,
+  "compactions": 44647,
+  "cpu": "Apple M2",
+  "crashes": 1747,
+  "duplicates_suppressed": 119,
+  "first_leader_virtual_ms": {
+    "max": 2017,
+    "median": 211,
+    "min": 159,
+    "p99": 1460,
+    "runs_measured": 500
+  },
+  "git_dirty": false,
+  "git_sha": "142104e7cf949ad34a68750c6f4871e0071fba69",
+  "group_generations": 15803,
+  "injected": [
+    "injected-commit-stale-generation"
+  ],
+  "install_snapshots_sent": 65971,
+  "membership_changes": 0,
+  "messages_dropped": 217013,
+  "messages_duplicated": 21280,
+  "ops_completed": 225469,
+  "ops_failed": 72508,
+  "ops_indeterminate": 3580,
+  "os": "macos",
+  "partitions": 1548,
+  "profile": "topics",
+  "records_fetched": 52557,
+  "records_produced": 97696,
+  "runs": 500,
+  "seed_count": 500,
+  "seed_from": 0,
+  "snapshots": 7614,
+  "violation_count": 22,
+  "violations": [
+    {
+      "message": "seed 16 profile topics: offset-regression: group g events/2 moved from 7 to 5 in generation 19 at 5462 ms",
+      "seed": 16
+    },
+    {
+      "message": "seed 17 profile topics: offset-regression: group g state/1 moved from 4 to 0 in generation 2 at 1590 ms",
+      "seed": 17
+    },
+    {
+      "message": "seed 52 profile topics: offset-regression: group g state/0 moved from 58 to 0 in generation 36 at 7266 ms",
+      "seed": 52
+    },
+    {
+      "message": "seed 71 profile topics: offset-regression: group g events/2 moved from 3 to 0 in generation 8 at 1110 ms",
+      "seed": 71
+    },
+    {
+      "message": "seed 105 profile topics: offset-regression: group g events/2 moved from 13 to 10 in generation 21 at 5139 ms",
+      "seed": 105
+    },
+    {
+      "message": "seed 116 profile topics: offset-regression: group g events/2 moved from 8 to 0 in generation 16 at 3186 ms",
+      "seed": 116
+    },
+    {
+      "message": "seed 119 profile topics: offset-regression: group g state/1 moved from 2 to 0 in generation 3 at 920 ms",
+      "seed": 119
+    },
+    {
+      "message": "seed 124 profile topics: offset-regression: group g events/2 moved from 3 to 2 in generation 6 at 1428 ms",
+      "seed": 124
+    },
+    {
+      "message": "seed 128 profile topics: offset-regression: group g events/2 moved from 7 to 0 in generation 12 at 2893 ms",
+      "seed": 128
+    },
+    {
+      "message": "seed 211 profile topics: offset-regression: group g state/0 moved from 5 to 0 in generation 7 at 2727 ms",
+      "seed": 211
+    },
+    {
+      "message": "seed 275 profile topics: offset-regression: group g events/2 moved from 5 to 0 in generation 29 at 5052 ms",
+      "seed": 275
+    },
+    {
+      "message": "seed 304 profile topics: offset-regression: group g events/2 moved from 3 to 0 in generation 10 at 2006 ms",
+      "seed": 304
+    },
+    {
+      "message": "seed 320 profile topics: offset-regression: group g state/0 moved from 45 to 0 in generation 40 at 7295 ms",
+      "seed": 320
+    },
+    {
+      "message": "seed 365 profile topics: offset-regression: group g events/2 moved from 10 to 0 in generation 12 at 3251 ms",
+      "seed": 365
+    },
+    {
+      "message": "seed 371 profile topics: offset-regression: group g events/2 moved from 3 to 1 in generation 9 at 4346 ms",
+      "seed": 371
+    },
+    {
+      "message": "seed 387 profile topics: offset-regression: group g events/2 moved from 16 to 15 in generation 35 at 7901 ms",
+      "seed": 387
+    },
+    {
+      "message": "seed 416 profile topics: offset-regression: group g events/2 moved from 7 to 5 in generation 11 at 4134 ms",
+      "seed": 416
+    },
+    {
+      "message": "seed 440 profile topics: offset-regression: group g events/2 moved from 15 to 10 in generation 42 at 7954 ms",
+      "seed": 440
+    },
+    {
+      "message": "seed 451 profile topics: offset-regression: group g state/1 moved from 3 to 0 in generation 3 at 844 ms",
+      "seed": 451
+    },
+    {
+      "message": "seed 460 profile topics: offset-regression: group g events/2 moved from 2 to 0 in generation 4 at 1288 ms",
+      "seed": 460
+    },
+    {
+      "message": "seed 463 profile topics: offset-regression: group g state/1 moved from 4 to 0 in generation 5 at 1210 ms",
+      "seed": 463
+    },
+    {
+      "message": "seed 487 profile topics: offset-regression: group g state/0 moved from 5 to 0 in generation 14 at 4851 ms",
+      "seed": 487
+    }
+  ],
+  "virtual_millis_per_run": 10000
+}
