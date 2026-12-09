@@ -10,8 +10,9 @@ use strata_proto::v1::{
     MembershipRequest, Produce, PutRequest, Reply,
 };
 use strata_raft::RaftConfig;
-use strata_server::{ClusterConfig, ClusterNode, FsDisk, broker_client, cluster_client};
+use strata_server::{ClusterConfig, ClusterNode, FsDisk, Tracing, broker_client, cluster_client};
 use tokio::net::TcpListener;
+use tokio::signal::unix::{SignalKind, signal};
 
 const DEFAULT_CLIENT_ADDR: &str = "127.0.0.1:7101";
 const DEFAULT_NODE_ID: u64 = 1;
@@ -58,12 +59,37 @@ fn env_or(name: &str, default: &str) -> String {
     env::var(name).unwrap_or_else(|_| default.to_string())
 }
 
+async fn shutdown_signal() {
+    let mut term = signal(SignalKind::terminate()).expect("sigterm handler");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = term.recv() => {}
+    }
+}
+
+async fn metrics_listener(node_id: u64) -> Result<Option<TcpListener>, Box<dyn Error>> {
+    let addr = match env::var("STRATA_METRICS_ADDR") {
+        Ok(raw) if raw.is_empty() || raw == "off" => return Ok(None),
+        Ok(raw) => raw,
+        Err(_) => {
+            let port = if (1..=99).contains(&node_id) {
+                9200 + node_id
+            } else {
+                9201
+            };
+            format!("127.0.0.1:{port}")
+        }
+    };
+    Ok(Some(TcpListener::bind(addr).await?))
+}
+
 async fn serve() -> Result<(), Box<dyn Error>> {
     let addr = env_or("STRATA_CLIENT_ADDR", DEFAULT_CLIENT_ADDR);
     let node_id = match env::var("STRATA_NODE_ID") {
         Ok(raw) => raw.parse()?,
         Err(_) => DEFAULT_NODE_ID,
     };
+    let _tracing = Tracing::init(node_id)?;
     let data_dir = env_or("STRATA_DATA_DIR", DEFAULT_DATA_DIR);
     let fsync: FsyncPolicy = env_or("STRATA_FSYNC", "always").parse()?;
     let group_commit = match env_or("STRATA_GROUP_COMMIT", "on").as_str() {
@@ -88,12 +114,18 @@ async fn serve() -> Result<(), Box<dyn Error>> {
             .map(|m| m.addr.clone());
         let peer_addr = env::var("STRATA_PEER_ADDR")
             .ok()
+            .filter(|addr| !addr.is_empty())
             .or(own)
             .ok_or("STRATA_PEER_ADDR is required when this node is not in STRATA_PEERS")?;
         let client = TcpListener::bind(&addr).await?;
         let peer = TcpListener::bind(&peer_addr).await?;
+        let metrics = metrics_listener(node_id).await?;
+        let metrics_desc = metrics
+            .as_ref()
+            .and_then(|l| l.local_addr().ok())
+            .map_or_else(|| "off".to_string(), |a| a.to_string());
         eprintln!(
-            "strata node {node_id} serving on {} peer {} with data in {data_dir}",
+            "strata node {node_id} serving on {} peer {} metrics {metrics_desc} with data in {data_dir}",
             client.local_addr()?,
             peer.local_addr()?
         );
@@ -107,7 +139,13 @@ async fn serve() -> Result<(), Box<dyn Error>> {
             },
             group_commit,
         };
-        ClusterNode::start(config, client, peer)?.wait().await?;
+        let node = ClusterNode::start(config, client, peer, metrics)?;
+        let stop = node.stopper();
+        tokio::spawn(async move {
+            shutdown_signal().await;
+            stop();
+        });
+        node.wait().await?;
         return Ok(());
     }
     let log = Log::open(FsDisk::open(&data_dir)?, config)?;
