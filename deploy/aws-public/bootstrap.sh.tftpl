@@ -13,13 +13,19 @@ aws s3 cp "s3://${bucket}/bootstrap/image.tar" /var/tmp/strata-image.tar
 docker load --input /var/tmp/strata-image.tar
 rm /var/tmp/strata-image.tar
 install -d -o 65532 -g 65532 /var/lib/strata
+token_file=$(mktemp /run/strata-client.XXXXXXXX)
+trap 'rm -f "$token_file"' EXIT
+(umask 077; aws s3 cp "s3://${bucket}/bootstrap/client.env" "$token_file" --only-show-errors)
+[[ $(cat "$token_file") =~ ^STRATA_CLIENT_TOKEN=[0-9a-f]{64}$ ]]
 docker run -d --name strata --restart unless-stopped --network host \
+  --env-file "$token_file" \
   -v /var/lib/strata:/data \
   -e STRATA_NODE_ID=${id} \
   -e STRATA_CLIENT_ADDR=${address}:7101 \
   -e STRATA_PEERS=${peers} \
   -e STRATA_METRICS_ADDR=${address}:9201 \
   strata:public
+rm "$token_file"
 
 %{ if id == 1 ~}
 dnf -y install iproute-tc

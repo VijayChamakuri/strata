@@ -20,8 +20,9 @@ mock_provider "time" {
 }
 
 variables {
-  image_tar        = "status.py"
-  gross_hourly_usd = 0.02
+  image_tar         = "status.py"
+  client_token_file = "status.py"
+  gross_hourly_usd  = 0.02
 }
 
 run "public_status_only" {

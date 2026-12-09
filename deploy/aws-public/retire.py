@@ -6,19 +6,16 @@ import os
 import boto3
 
 
-def cost_since(start, now, project):
+def month_to_date_gross(now):
     billing = boto3.client("ce", region_name="us-east-1")
     query = {
         "TimePeriod": {
-            "Start": start.date().isoformat(),
+            "Start": now.date().replace(day=1).isoformat(),
             "End": (now.date() + timedelta(days=1)).isoformat(),
         },
         "Granularity": "DAILY",
         "Metrics": ["UnblendedCost"],
-        "Filter": {"And": [
-            {"Tags": {"Key": "project", "Values": [project]}},
-            {"Not": {"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Credit", "Refund"]}}},
-        ]},
+        "Filter": {"Not": {"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Credit", "Refund"]}}},
     }
     total = Decimal(0)
     while True:
@@ -34,13 +31,8 @@ def cost_since(start, now, project):
 def handler(event, _context):
     reason = event["reason"]
     if reason == "spend":
-        now = datetime.now(timezone.utc)
-        start = datetime.fromisoformat(os.environ["LAUNCHED_AT"].replace("Z", "+00:00"))
-        hourly = Decimal(os.environ["GROSS_HOURLY_USD"])
-        elapsed = Decimal(str((now - start).total_seconds()))
-        estimate = hourly * elapsed / 3600
-        cap = Decimal(os.environ["CAP_USD"])
-        if estimate < cap and cost_since(start, now, os.environ["PROJECT"]) < cap:
+        spend = month_to_date_gross(datetime.now(timezone.utc))
+        if spend < Decimal(os.environ["CAP_USD"]):
             return {"retiring": False}
     elif reason != "deadline":
         raise ValueError("unknown retirement trigger")
@@ -52,6 +44,8 @@ def handler(event, _context):
         "reason": reason,
         "requested_at": datetime.now(timezone.utc).isoformat(),
     }
+    if reason == "spend":
+        evidence["month_to_date_gross_usd"] = str(spend)
     boto3.client("s3").put_object(
         Bucket=os.environ["ARCHIVE_BUCKET"],
         Key="status/retirement.json",

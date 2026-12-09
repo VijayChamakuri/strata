@@ -63,22 +63,21 @@ class StatusTest(unittest.TestCase):
 class RetirementTest(unittest.TestCase):
     @patch.dict("os.environ", {
         "STACK_ID": "test-stack",
-        "PROJECT": "strata-public-test",
-        "LAUNCHED_AT": datetime.now(timezone.utc).isoformat(),
-        "GROSS_HOURLY_USD": "0.02",
         "CAP_USD": "40",
         "ARCHIVE_BUCKET": "test-bucket",
     })
-    def test_deadline_and_spend_request_the_same_stack_deletion(self):
+    def test_guard_triggers_at_40_and_deadline_requests_deletion_independently(self):
         cloudformation, s3 = Mock(), Mock()
         with patch.object(retire.boto3, "client", side_effect={"cloudformation": cloudformation, "s3": s3}.__getitem__), patch.object(
-            retire, "cost_since", side_effect=[Decimal("39.99"), Decimal(40)]
+            retire, "month_to_date_gross", side_effect=[Decimal("39.99"), Decimal(40)]
         ) as cost:
             self.assertFalse(retire.handler({"reason": "spend"}, None)["retiring"])
             cloudformation.delete_stack.assert_not_called()
             self.assertTrue(retire.handler({"reason": "spend"}, None)["retiring"])
             cloudformation.delete_stack.assert_called_once_with(StackName="test-stack")
-            self.assertEqual(json.loads(s3.put_object.call_args.kwargs["Body"])["reason"], "spend")
+            evidence = json.loads(s3.put_object.call_args.kwargs["Body"])
+            self.assertEqual(evidence["reason"], "spend")
+            self.assertEqual(evidence["month_to_date_gross_usd"], "40")
 
             cloudformation.reset_mock()
             cost.reset_mock()
@@ -86,7 +85,7 @@ class RetirementTest(unittest.TestCase):
             cloudformation.delete_stack.assert_called_once_with(StackName="test-stack")
             cost.assert_not_called()
 
-    def test_spend_sums_gross_billing_pages_for_the_project(self):
+    def test_spend_queries_the_whole_billing_month_before_credits(self):
         billing = Mock()
         billing.get_cost_and_usage.side_effect = [
             {
@@ -95,9 +94,13 @@ class RetirementTest(unittest.TestCase):
             },
             {"ResultsByTime": [{"Total": {"UnblendedCost": {"Amount": "14.75"}}}]},
         ]
-        start = datetime(2026, 12, 9, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 9, tzinfo=timezone.utc)
         with patch.object(retire.boto3, "client", return_value=billing):
-            self.assertEqual(retire.cost_since(start, start, "strata-public-test"), Decimal(40))
+            self.assertEqual(retire.month_to_date_gross(now), Decimal(40))
         first, second = billing.get_cost_and_usage.call_args_list
-        self.assertEqual(first.kwargs["Filter"]["And"][0]["Tags"]["Values"], ["strata-public-test"])
+        self.assertEqual(first.kwargs["TimePeriod"], {"Start": "2026-12-01", "End": "2026-12-10"})
+        self.assertEqual(
+            first.kwargs["Filter"],
+            {"Not": {"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Credit", "Refund"]}}},
+        )
         self.assertEqual(second.kwargs["NextPageToken"], "next")

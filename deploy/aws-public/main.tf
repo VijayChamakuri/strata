@@ -24,7 +24,7 @@ resource "aws_cloudformation_stack" "cluster" {
   on_failure = "DELETE"
 
   depends_on = [
-    aws_s3_object.image, aws_s3_object.status,
+    aws_s3_object.image, aws_s3_object.status, aws_s3_object.client_token,
     aws_iam_role_policy.node, aws_iam_role_policy.scheduler, aws_iam_role_policy.retire,
   ]
 
@@ -125,12 +125,9 @@ resource "aws_cloudformation_stack" "cluster" {
           MemorySize   = 128
           Timeout      = 30
           Environment = { Variables = {
-            STACK_ID         = { Ref = "AWS::StackId" }
-            ARCHIVE_BUCKET   = aws_s3_bucket.artifacts.bucket
-            PROJECT          = local.project
-            CAP_USD          = tostring(var.cap_usd)
-            LAUNCHED_AT      = time_static.launch.rfc3339
-            GROSS_HOURLY_USD = tostring(var.gross_hourly_usd)
+            STACK_ID       = { Ref = "AWS::StackId" }
+            ARCHIVE_BUCKET = aws_s3_bucket.artifacts.bucket
+            CAP_USD        = tostring(var.cap_usd)
           } }
           Tags = local.tags
         }

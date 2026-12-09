@@ -38,3 +38,13 @@ resource "aws_s3_object" "status" {
   source      = "${path.module}/status.py"
   source_hash = filemd5("${path.module}/status.py")
 }
+
+resource "aws_s3_object" "client_token" {
+  bucket                 = aws_s3_bucket.artifacts.id
+  key                    = "bootstrap/client.env"
+  source                 = var.client_token_file
+  source_hash            = filemd5(var.client_token_file)
+  server_side_encryption = "AES256"
+
+  depends_on = [aws_s3_bucket_public_access_block.artifacts]
+}

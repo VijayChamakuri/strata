@@ -17,6 +17,11 @@ variable "image_tar" {
   description = "Path to a Docker archive containing the linux/arm64 image tagged strata:public."
 }
 
+variable "client_token_file" {
+  type        = string
+  description = "Path to the private Docker env file containing STRATA_CLIENT_TOKEN."
+}
+
 variable "gross_hourly_usd" {
   type        = number
   description = "Gross hourly projection emitted by scripts/public-cost.sh --hourly."
