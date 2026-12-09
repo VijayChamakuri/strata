@@ -1,0 +1,159 @@
+{
+  "command": [
+    "scripts/chaos.sh",
+    "all",
+    "--out",
+    "results/m6/chaos-kind-mac.json"
+  ],
+  "git_sha": "3a3e2cb878c9a1aef4d4628d2e8ed8368d1284b6",
+  "git_dirty": false,
+  "image_digest": "sha256:b22bfb7f02c94d85c2b270826371e4b4d4ed18e5a330540bdf4139c6e1448675",
+  "kind_version": "kind v0.33.0 go1.26.7 darwin/arm64",
+  "kubernetes_version": "v1.37.0",
+  "chaos_mesh_version": "2.8.9",
+  "chaos_daemon_toda_override": "v0.5.0 (arm64)",
+  "duration_secs_per_scenario": 300,
+  "os": "darwin",
+  "arch": "arm64",
+  "cpu": "Apple M2",
+  "label": "Mac development check on kind",
+  "scenario": "all",
+  "scenarios": {
+    "leader-kill": {
+      "failed_writes": 0,
+      "leader_elections": 10,
+      "linearizability": "Ok",
+      "lost_acknowledged_writes": 0,
+      "ops_completed": 26728,
+      "ops_indeterminate": 0,
+      "recovery_ms": {
+        "max": 252.51916699999998,
+        "median": 111.123666,
+        "min": 71.158209,
+        "samples": [
+          111.123666,
+          167.11541699999998,
+          71.158209,
+          252.51916699999998,
+          222.909542,
+          92.27795900000001,
+          179.92083300000002,
+          77.885625,
+          170.10958300000001,
+          88.549084
+        ]
+      },
+      "terms_with_two_leaders": 0
+    },
+    "pod-kill": {
+      "failed_writes": 0,
+      "leader_elections": 5,
+      "linearizability": "Ok",
+      "lost_acknowledged_writes": 0,
+      "ops_completed": 26425,
+      "ops_indeterminate": 0,
+      "recovery_ms": {
+        "max": 283.95945900000004,
+        "median": 30.839917,
+        "min": 10.883125,
+        "samples": [
+          13.997499999999999,
+          30.839917,
+          25.949959000000003,
+          35.41025,
+          283.95945900000004,
+          112.388917,
+          205.59825,
+          13.841959,
+          10.883125,
+          63.755458000000004
+        ]
+      },
+      "terms_with_two_leaders": 0
+    },
+    "pod-partition": {
+      "failed_writes": 0,
+      "leader_elections": 7,
+      "linearizability": "Ok",
+      "lost_acknowledged_writes": 0,
+      "ops_completed": 26904,
+      "ops_indeterminate": 0,
+      "recovery_ms": {
+        "max": 66.01700000000001,
+        "median": 21.976083,
+        "min": 10.437583,
+        "samples": [
+          16.090667,
+          26.596875,
+          66.01700000000001,
+          15.188333,
+          30.758958999999997,
+          10.437583,
+          21.976083
+        ]
+      },
+      "terms_with_two_leaders": 0
+    },
+    "network-delay": {
+      "failed_writes": 109,
+      "leader_elections": 2,
+      "linearizability": "Ok",
+      "lost_acknowledged_writes": 0,
+      "ops_completed": 452,
+      "ops_indeterminate": 2,
+      "recovery_ms": {
+        "max": 299033.041761,
+        "median": 178445.839832,
+        "min": 57851.246152,
+        "samples": [
+          299033.041761,
+          238734.65519199998,
+          178445.839832,
+          118153.490929,
+          57851.246152
+        ]
+      },
+      "terms_with_two_leaders": 0
+    },
+    "io-latency": {
+      "failed_writes": 0,
+      "leader_elections": 1,
+      "linearizability": "Ok",
+      "lost_acknowledged_writes": 0,
+      "ops_completed": 26360,
+      "ops_indeterminate": 0,
+      "recovery_ms": {
+        "max": 225.731583,
+        "median": 19.306417,
+        "min": 4.862333,
+        "samples": [
+          225.731583,
+          16.111792,
+          34.557916,
+          31.8025,
+          35.847083000000005,
+          19.247709,
+          12.749833,
+          9.760292,
+          19.07775,
+          4.862333,
+          10.045458,
+          14.701625,
+          16.029208,
+          31.824166,
+          11.63025,
+          16.151458,
+          35.338165999999994,
+          22.802167,
+          23.5995,
+          19.306417,
+          28.354167,
+          58.507875,
+          27.124458,
+          21.501583
+        ]
+      },
+      "terms_with_two_leaders": 0
+    }
+  }
+}
