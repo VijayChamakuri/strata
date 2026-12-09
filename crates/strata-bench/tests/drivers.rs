@@ -98,6 +98,19 @@ impl Maintenance for FakeEtcd {
     }
 }
 
+async fn retry_not_leader<T>(
+    mut operation: impl AsyncFnMut() -> Result<T, String>,
+) -> Result<T, String> {
+    loop {
+        match operation().await {
+            Err(error) if error == "strata:NotLeader" => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            result => return result,
+        }
+    }
+}
+
 #[tokio::test]
 async fn strata_driver_completes_kv_and_log_ops_against_real_cluster() {
     let dir = tempfile::tempdir().unwrap();
@@ -148,31 +161,44 @@ async fn strata_driver_completes_kv_and_log_ops_against_real_cluster() {
         let value = vec![b'v'; 256];
         for op_id in 1..=16 {
             tokio::try_join!(
-                driver.put(1, op_id, b"key-1".to_vec(), value.clone()),
-                driver.put(2, op_id, b"key-2".to_vec(), value.clone()),
+                retry_not_leader(async || {
+                    driver.put(1, op_id, b"key-1".to_vec(), value.clone()).await
+                }),
+                retry_not_leader(async || {
+                    driver.put(2, op_id, b"key-2".to_vec(), value.clone()).await
+                }),
             )
             .unwrap();
         }
         for (client_id, key) in [(1, b"key-1"), (2, b"key-2")] {
-            let read = driver.get(client_id, 17, key.to_vec()).await.unwrap();
+            let read = retry_not_leader(async || driver.get(client_id, 17, key.to_vec()).await)
+                .await
+                .unwrap();
             assert_eq!(read.as_deref(), Some(value.as_slice()));
         }
 
         let topic = "bench-log";
-        driver.create_topic(topic, 3).await.unwrap();
+        retry_not_leader(async || driver.create_topic(topic, 3).await)
+            .await
+            .unwrap();
         for partition in 0..3 {
             let records: Vec<_> = (0..16u8)
                 .map(|offset| (u64::from(offset), vec![offset; 1024]))
                 .collect();
             for (expected, value) in &records {
-                let offset = driver
-                    .produce(topic, partition, b"key".to_vec(), value.clone())
-                    .await
-                    .unwrap();
+                let offset = retry_not_leader(async || {
+                    driver
+                        .produce(topic, partition, b"key".to_vec(), value.clone())
+                        .await
+                })
+                .await
+                .unwrap();
                 assert_eq!(offset, *expected);
             }
             assert_eq!(
-                driver.fetch(topic, partition, 0, 16).await.unwrap(),
+                retry_not_leader(async || driver.fetch(topic, partition, 0, 16).await)
+                    .await
+                    .unwrap(),
                 records
             );
         }
