@@ -456,6 +456,8 @@ setup_redpanda_node() {
   run_ssh_script "$host" "$priv" "$S1_PRIV" "$S2_PRIV" "$S3_PRIV" <<'REMOTE'
 set -euo pipefail
 PRIV="$1"; S1="$2"; S2="$3"; S3="$4"
+sudo mkdir -p /data/redpanda
+sudo chown -R redpanda:redpanda /data/redpanda
 sudo rpk redpanda config bootstrap --self "${PRIV}" --ips "${S1},${S2},${S3}"
 sudo rpk redpanda config set redpanda.data_directory /data/redpanda
 sudo rpk redpanda config set redpanda.developer_mode false || true
