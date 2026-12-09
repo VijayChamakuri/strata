@@ -138,3 +138,61 @@ cargo run -p strata-server --release --example produce_bench -- --group-commit o
 ```
 
 The target was at least 5x the writes/s of group commit off; this run gives 8.2x (1,204.8 / 147.1). Each setting was run once. With it off, the leader syncs and replicates one proposal per step, so 32 producers queue behind one fsync at a time.
+
+## M6: Kubernetes operator, kind e2e, Chaos Mesh, metrics and tracing
+
+### M5 carry-over re-runs
+
+Re-run of the M4 real-socket leader-kill check and the M3 `fsync-lies` profile on the merged M5 tree (commit `c07055d`).
+
+#### Real sockets on M5 code: Mac development check, not comparable to Linux results
+
+| kills | linearizability | lost acknowledged writes | terms with two leaders | final states converged | ops completed / indeterminate | recovery min / median / p90 / max (ms) | JSON |
+|------:|-----------------|-------------------------:|-----------------------:|------------------------|------------------------------:|---------------------------------------:|------|
+| 20 | ok | 0 | 0 | true | 5,496 / 161 | 175.3 / 215.7 / 511.8 / 769.8 | [results/m6/real-cluster-mac.json](results/m6/real-cluster-mac.json) |
+
+```sh
+cargo run -p strata-server --release --example real_cluster -- --kills 20 --out results/m6/real-cluster-mac.json
+```
+
+#### `fsync-lies` on M5 code (virtual time)
+
+| profile | seeds | virtual ms per run | runs | violations | checker ok / violation / unknown | crashes | partitions | dropped / duplicated messages | ops completed / indeterminate / failed | JSON |
+|---------|-------|-------------------:|-----:|-----------:|----------------------------------|--------:|-----------:|------------------------------:|---------------------------------------:|------|
+| fsync-lies | 0-999 | 10000 | 1,000 | 21 (expected under a lying disk) | 979 / 0 / 0 | 3,471 | 3,151 | 441,959 / 43,967 | 464,315 / 7,455 / 139,832 | [results/m6/fsync-lies-0-999.json](results/m6/fsync-lies-0-999.json) |
+
+```sh
+cargo run -p strata-sim --release --example run_seeds -- --profile fsync-lies --from 0 --count 1000 --millis 10000 --out results/m6/fsync-lies-0-999.json
+```
+
+Compared to M3's 14 violations (6 `recovery`, 6 `liveness`, 2 `state-machine-safety`), M5's 21 violations (2.1%) are 13 `liveness` (7 voters applied 0 entries, 6 lagged behind the leader), 5 `state-machine-safety`, 3 `committed-entry-stability` (new kind vs M3: 2 runs where a node lost committed entries in seeds 234 and 764, and 1 run where a node changed the committed entry at index 51 in seed 201), and 0 `recovery`. `recovery` dropped to 0 because M5's torn-tail recovery truncates a partial frame followed by zeros instead of failing open as corrupt, letting more lying-disk schedules reach `liveness`, `state-machine-safety` or `committed-entry-stability` (where a lost vote or lost synced entries let another leader commit a conflicting term at an already-committed index or truncate below `commit`). All 21 are expected under a lying disk and are not counted as bugs.
+
+### Rolling upgrade on kind: Mac development check on kind
+
+Three-node `StrataCluster` on kind v0.33.0 (Kubernetes v1.37.0) on an Apple M2. Three concurrent clients write and read continuously through the client Service with a 5-second retry budget while `spec.image` changes from `strata:v1` to `strata:v2` (followers upgraded first, leader last).
+
+| ops completed / indeterminate | failed writes (>5 s) | lost acknowledged writes | linearizability | terms with two leaders | leader elections | recovery min / median / max (ms) | JSON |
+|------------------------------:|---------------------:|-------------------------:|-----------------|-----------------------:|-----------------:|---------------------------------:|------|
+| 976 / 0 | 0 | 0 | ok | 0 | 1 | 7.0 / 26.6 / 322.2 | [results/m6/rolling-upgrade-kind-mac.json](results/m6/rolling-upgrade-kind-mac.json) |
+
+```sh
+scripts/e2e.sh upgrade --out results/m6/rolling-upgrade-kind-mac.json
+```
+
+### Chaos Mesh scenarios on kind: Mac development check on kind
+
+Three-node `StrataCluster` on kind v0.33.0 (Kubernetes v1.37.0) on an Apple M2 with Chaos Mesh v2.8.9 (using Chaos Mesh's official `toda` v0.5.0 `arm64` binary layered onto `chaos-daemon:v2.8.9`; see [ADR 0008](docs/adr/0008-operator-observability.md)). Each scenario runs 5 minutes (300 s) under 3 concurrent clients writing and reading through the client Service with a 5-second retry budget.
+
+| scenario | ops completed | failed writes (>5 s) | lost acknowledged writes | linearizability | leader elections | recovery min / median / max (ms) | JSON |
+|----------|--------------:|---------------------:|-------------------------:|-----------------|-----------------:|---------------------------------:|------|
+| `leader-kill` | 26,256 | 0 | 0 | ok | 10 | 53.3 / 76.5 / 167.5 | [results/m6/chaos-kind-mac.json](results/m6/chaos-kind-mac.json) |
+| `pod-kill` | 26,833 | 0 | 0 | ok | 1 | 5.1 / 12.1 / 61.9 | [results/m6/chaos-kind-mac.json](results/m6/chaos-kind-mac.json) |
+| `pod-partition` | 26,864 | 0 | 0 | ok | 7 | 11.1 / 18.0 / 30.0 | [results/m6/chaos-kind-mac.json](results/m6/chaos-kind-mac.json) |
+| `network-delay` | 4,237 | 0 | 0 | ok | 1 | 73.4 / 201.3 / 330.7 | [results/m6/chaos-kind-mac.json](results/m6/chaos-kind-mac.json) |
+| `io-latency` | 26,323 | 0 | 0 | ok | 0 | 2.5 / 20.8 / 40.8 | [results/m6/chaos-kind-mac.json](results/m6/chaos-kind-mac.json) |
+
+```sh
+scripts/chaos.sh all --out results/m6/chaos-kind-mac.json
+```
+
+The first measured chaos run, on commit `3a3e2cb`, found a real bug in `strata-server`'s `TcpNetwork`: under `network-delay` (100 ms egress delay, 200 ms RTT), only 452 ops completed with 109 failed writes and recovery stalls of 57,851.2–299,033.0 ms because an unbounded per-peer channel drained RPCs serially slower than the 50 ms heartbeat rate and used a 200 ms connect timeout ([details](seeds/m6/chaos-network-delay-serial-peer-send.md); pre-fix JSON kept in [results/m6/pre-fix/chaos-kind-mac.json](results/m6/pre-fix/chaos-kind-mac.json)). After commit `ae43b1a`, `network-delay` completed 4,237 ops with 0 failed writes and 201.3 ms median recovery.
