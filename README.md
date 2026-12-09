@@ -73,6 +73,12 @@ M5's real finds are in [seeds/m5](seeds/m5): a torn group-commit batch (`faults`
 
 `serve` reads `STRATA_NODE_ID` (default 1), `STRATA_CLIENT_ADDR` (default 127.0.0.1:7101), `STRATA_DATA_DIR` (default ./data/node-1), `STRATA_FSYNC` (always or never, default always), and for cluster mode `STRATA_PEERS`, `STRATA_PEER_ADDR` and `STRATA_GROUP_COMMIT` (on or off, default on); without `STRATA_PEERS` it runs the single-node log. See `.env.example`.
 
+## Limits
+
+- `InstallSnapshot` is not chunked: partition data shipped to a lagging node must fit in one 4 MiB gRPC message.
+- Compaction loads a whole partition into memory before rewriting closed segments.
+- `strata-log` alone cannot detect a missing middle segment; `strata-raft` refuses a gap on open.
+
 ## Docs
 
 - [Blueprint](docs/design/blueprint.md)
