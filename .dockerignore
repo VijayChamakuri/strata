@@ -1,0 +1,9 @@
+.git
+.env
+target
+data
+results
+seeds
+docs
+fuzz
+*.log

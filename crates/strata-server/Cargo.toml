@@ -9,6 +9,10 @@ name = "strata"
 path = "src/main.rs"
 
 [dependencies]
+opentelemetry.workspace = true
+opentelemetry-otlp.workspace = true
+opentelemetry_sdk.workspace = true
+prometheus-client.workspace = true
 prost.workspace = true
 strata-broker.workspace = true
 strata-core.workspace = true

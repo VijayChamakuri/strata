@@ -44,7 +44,7 @@ async fn start(slot: &Slot, peers: &[Member]) -> ClusterNode {
     };
     let client = TcpListener::bind(slot.client).await.unwrap();
     let peer = TcpListener::bind(slot.peer).await.unwrap();
-    ClusterNode::start(config, client, peer).unwrap()
+    ClusterNode::start(config, client, peer, None).unwrap()
 }
 
 async fn eventually(what: &str, mut check: impl AsyncFnMut() -> bool) {

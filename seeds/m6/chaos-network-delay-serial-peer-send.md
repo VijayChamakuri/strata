@@ -1,0 +1,8 @@
+# Chaos Mesh network-delay: serial unbounded per-peer channel stalled Raft under 100 ms link delay
+
+- Scenario: `network-delay` (Chaos Mesh `NetworkChaos` injecting 100 ms egress latency between Strata pods for 5 minutes). Found by the first measured run of `scripts/chaos.sh all` on commit `3a3e2cb` (`results/m6/pre-fix/chaos-kind-mac.json`).
+- Symptom: linearizability stayed `Ok` and 0 acknowledged writes were lost, but only 452 ops completed in 300 s, 109 writes failed the 5 s retry budget, and recovery samples ranged from 57.9 s to 299.0 s (commits stalled until the 5-minute chaos experiment ended).
+- Root cause: `TcpNetwork` in `crates/strata-server/src/transport.rs` queued outbound peer messages into an unbounded `mpsc` channel and awaited `PeerClient::send` serially one RPC at a time, with a 200 ms connect timeout and 500 ms request timeout. Under 100 ms one-way delay (200 ms RTT), Raft enqueued heartbeats (every 50 ms) and proposals faster than the 5 RPC/s serial drain rate, building an unbounded backlog that delayed heartbeats and proposals far past the 150–300 ms election timeout, while reconnections hit the 200 ms connect timeout on a 200 ms TCP handshake.
+- Fix: commit `ae43b1a`. `TcpNetwork` now uses a bounded channel (32 messages, dropping overflow via `try_send` so Raft retries instead of accumulating stale backlog), pipelines up to 16 concurrent sends per peer over the cloned HTTP/2 `PeerClient` channel, and raises connect and request timeouts to 1000 ms. ADR 0006 is amended.
+- Reproduction: `scripts/chaos.sh network-delay`
+- Regression test: `peer_sends_are_pipelined_under_high_rtt` in `crates/strata-server/tests/transport.rs` (fails before commit `ae43b1a`, passes after).

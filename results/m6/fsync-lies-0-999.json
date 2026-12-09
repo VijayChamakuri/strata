@@ -1,0 +1,143 @@
+{
+  "arch": "aarch64",
+  "checker": {
+    "ok": 979,
+    "unknown": 0,
+    "unknown_seeds": [],
+    "violation": 0
+  },
+  "command": [
+    "target/release/examples/run_seeds",
+    "--profile",
+    "fsync-lies",
+    "--from",
+    "0",
+    "--count",
+    "1000",
+    "--millis",
+    "10000",
+    "--out",
+    "results/m6/fsync-lies-0-999.json"
+  ],
+  "commits_accepted": 0,
+  "commits_rejected": 0,
+  "compactions": 0,
+  "cpu": "Apple M2",
+  "crashes": 3471,
+  "duplicates_suppressed": 710,
+  "first_leader_virtual_ms": {
+    "max": 2770,
+    "median": 211,
+    "min": 156,
+    "p99": 1863,
+    "runs_measured": 1000
+  },
+  "git_dirty": false,
+  "git_sha": "c07055d4c839902bdda7a9ced198245b256cb311",
+  "group_generations": 0,
+  "injected": [],
+  "install_snapshots_sent": 75986,
+  "membership_changes": 0,
+  "messages_dropped": 441959,
+  "messages_duplicated": 43967,
+  "ops_completed": 464315,
+  "ops_failed": 139832,
+  "ops_indeterminate": 7455,
+  "os": "macos",
+  "partitions": 3151,
+  "profile": "fsync-lies",
+  "records_fetched": 0,
+  "records_produced": 0,
+  "runs": 1000,
+  "seed_count": 1000,
+  "seed_from": 0,
+  "snapshots": 10236,
+  "violation_count": 21,
+  "violations": [
+    {
+      "message": "seed 12 profile fsync-lies: state-machine-safety: node 1 applied a different entry at index 43 at 3030 ms",
+      "seed": 12
+    },
+    {
+      "message": "seed 68 profile fsync-lies: state-machine-safety: node 2 applied a different entry at index 70 at 5024 ms",
+      "seed": 68
+    },
+    {
+      "message": "seed 71 profile fsync-lies: liveness: voter 3 applied 0 entries, leader 1 applied 226 at 10000 ms",
+      "seed": 71
+    },
+    {
+      "message": "seed 113 profile fsync-lies: liveness: voter 2 applied 0 entries, leader 1 applied 256 at 10000 ms",
+      "seed": 113
+    },
+    {
+      "message": "seed 119 profile fsync-lies: liveness: voter 1 applied 148 entries, leader 3 applied 194 at 10000 ms",
+      "seed": 119
+    },
+    {
+      "message": "seed 126 profile fsync-lies: liveness: voter 3 applied 173 entries, leader 2 applied 176 at 10000 ms",
+      "seed": 126
+    },
+    {
+      "message": "seed 192 profile fsync-lies: state-machine-safety: node 3 applied a different entry at index 55 at 6734 ms",
+      "seed": 192
+    },
+    {
+      "message": "seed 201 profile fsync-lies: committed-entry-stability: node 3 changed the committed entry at index 51 at 4655 ms",
+      "seed": 201
+    },
+    {
+      "message": "seed 234 profile fsync-lies: committed-entry-stability: node 1 lost committed entries at 8201 ms",
+      "seed": 234
+    },
+    {
+      "message": "seed 331 profile fsync-lies: liveness: voter 1 applied 203 entries, leader 3 applied 223 at 10000 ms",
+      "seed": 331
+    },
+    {
+      "message": "seed 373 profile fsync-lies: liveness: voter 1 applied 121 entries, leader 2 applied 176 at 10000 ms",
+      "seed": 373
+    },
+    {
+      "message": "seed 386 profile fsync-lies: liveness: voter 2 applied 0 entries, leader 1 applied 207 at 10000 ms",
+      "seed": 386
+    },
+    {
+      "message": "seed 465 profile fsync-lies: liveness: voter 1 applied 0 entries, leader 3 applied 237 at 10000 ms",
+      "seed": 465
+    },
+    {
+      "message": "seed 565 profile fsync-lies: liveness: voter 2 applied 0 entries, leader 3 applied 156 at 10000 ms",
+      "seed": 565
+    },
+    {
+      "message": "seed 580 profile fsync-lies: state-machine-safety: node 3 applied a different entry at index 18 at 3278 ms",
+      "seed": 580
+    },
+    {
+      "message": "seed 587 profile fsync-lies: state-machine-safety: node 2 applied a different entry at index 75 at 4718 ms",
+      "seed": 587
+    },
+    {
+      "message": "seed 625 profile fsync-lies: liveness: voter 1 applied 0 entries, leader 2 applied 174 at 10000 ms",
+      "seed": 625
+    },
+    {
+      "message": "seed 693 profile fsync-lies: liveness: voter 1 applied 164 entries, leader 3 applied 194 at 10000 ms",
+      "seed": 693
+    },
+    {
+      "message": "seed 764 profile fsync-lies: committed-entry-stability: node 3 lost committed entries at 7212 ms",
+      "seed": 764
+    },
+    {
+      "message": "seed 800 profile fsync-lies: liveness: voter 3 applied 118 entries, leader 2 applied 138 at 10000 ms",
+      "seed": 800
+    },
+    {
+      "message": "seed 938 profile fsync-lies: liveness: voter 2 applied 0 entries, leader 3 applied 170 at 10000 ms",
+      "seed": 938
+    }
+  ],
+  "virtual_millis_per_run": 10000
+}

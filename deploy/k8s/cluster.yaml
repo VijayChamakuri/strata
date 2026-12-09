@@ -1,0 +1,16 @@
+apiVersion: strata.io/v1alpha1
+kind: StrataCluster
+metadata:
+  name: strata
+  namespace: default
+spec:
+  replicas: 3
+  image: strata:v1
+  storageSize: 256Mi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi

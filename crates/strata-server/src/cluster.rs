@@ -4,10 +4,14 @@ use std::io;
 use std::iter;
 use std::mem;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use opentelemetry::global::{self, BoxedSpan};
+use opentelemetry::trace::{Span, TraceContextExt, Tracer};
+use opentelemetry::{Context, KeyValue};
 use prost::Message;
 use strata_broker::{BrokerConfig, Machine};
 use strata_core::{Clock, Disk, Network, NodeId};
@@ -24,7 +28,7 @@ use strata_proto::v1::{
     JoinGroup, LeaveGroup, Member, MembershipRequest, MembershipResponse, Produce, Put, PutRequest,
     PutResponse, RaftMessage, Reply, StatusRequest, StatusResponse,
 };
-use strata_raft::{Input, Output, Raft, RaftConfig};
+use strata_raft::{Input, Output, Raft, RaftConfig, Role};
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
@@ -32,6 +36,7 @@ use tonic::transport::server::TcpIncoming;
 use tonic::transport::{Channel, Endpoint, Server};
 use tonic::{Request, Response, Status};
 
+use crate::metrics::{self, Metrics};
 use crate::node::NodeService;
 use crate::transport::{PeerService, TcpNetwork};
 use crate::{FsDisk, SystemClock};
@@ -52,8 +57,8 @@ pub enum Query {
 pub enum Event {
     Wake,
     Stop,
-    Propose(Command, Proposed),
-    Read(Query),
+    Propose(Command, Proposed, Context),
+    Read(Query, Context),
     Change(Vec<Member>, oneshot::Sender<MembershipResponse>),
     Status(oneshot::Sender<StatusResponse>),
 }
@@ -126,22 +131,31 @@ pub struct ClusterConfig {
     pub group_commit: bool,
 }
 
+struct PendingProposal {
+    bytes: Vec<u8>,
+    waiter: Proposed,
+    cx: Context,
+    commit_span: BoxedSpan,
+}
+
 struct NodeLoop {
     id: NodeId,
     raft: Raft<FsDisk>,
     machine: Machine<FsDisk>,
     network: TcpNetwork,
     clock: SystemClock,
+    metrics: Arc<Metrics>,
+    last_leader: Option<NodeId>,
     snapshot_every: u64,
     applied: u64,
     opened: bool,
     snapshots_installed: u64,
     next_read: u64,
     group_commit: bool,
-    proposals: Vec<(Vec<u8>, Proposed)>,
-    proposed: BTreeMap<u64, (Vec<u8>, Proposed)>,
-    reads: BTreeMap<u64, Query>,
-    ready: Vec<(u64, Query)>,
+    proposals: Vec<(Vec<u8>, Proposed, Context)>,
+    proposed: BTreeMap<u64, PendingProposal>,
+    reads: BTreeMap<u64, (Query, Context, BoxedSpan)>,
+    ready: Vec<(u64, Query, Context)>,
     change: Option<(Vec<NodeId>, oneshot::Sender<MembershipResponse>)>,
 }
 
@@ -183,9 +197,36 @@ impl NodeLoop {
                     index: self.applied,
                     data,
                 })?;
+                self.metrics.snapshots.inc();
                 self.machine.compact(unix_ms())?;
             }
         }
+    }
+
+    fn record_metrics(&mut self) {
+        let leader = self.raft.leader();
+        if let Some(id) = leader
+            && self.last_leader != Some(id)
+        {
+            self.metrics.leader_changes.inc();
+            self.last_leader = Some(id);
+        }
+        let role = match self.raft.role() {
+            Role::Follower => 0,
+            Role::Candidate => 1,
+            Role::Leader => 2,
+        };
+        self.metrics.term.set(self.raft.term() as i64);
+        self.metrics.role.set(role);
+        self.metrics.leader_id.set(leader.unwrap_or(0) as i64);
+        self.metrics
+            .commit_index
+            .set(self.raft.commit_index() as i64);
+        self.metrics.applied_index.set(self.applied as i64);
+        self.metrics.log_bytes.set(self.raft.log_bytes() as i64);
+        self.metrics
+            .membership_voters
+            .set(self.raft.committed_membership().1.voters.len() as i64);
     }
 
     fn hint(&self) -> u64 {
@@ -195,22 +236,23 @@ impl NodeLoop {
     fn handle(&mut self, event: Event) -> io::Result<()> {
         match event {
             Event::Wake | Event::Stop => {}
-            Event::Propose(command, waiter) => {
+            Event::Propose(command, waiter, cx) => {
                 let command = Command {
                     now_ms: unix_ms(),
                     ..command
                 };
-                self.proposals.push((command.encode_to_vec(), waiter));
+                self.proposals.push((command.encode_to_vec(), waiter, cx));
                 if !self.group_commit {
                     self.propose()?;
                 }
             }
-            Event::Read(query) => {
+            Event::Read(query, cx) => {
                 self.next_read += 1;
+                let span = global::tracer("strata").start_with_context("raft.read_index", &cx);
                 match self.step(Input::Read(self.next_read))? {
                     Some(hint) => query.refuse(hint),
                     None => {
-                        self.reads.insert(self.next_read, query);
+                        self.reads.insert(self.next_read, (query, cx, span));
                     }
                 }
             }
@@ -250,16 +292,37 @@ impl NodeLoop {
         if self.proposals.is_empty() {
             return Ok(());
         }
-        let (batch, waiters): (Vec<_>, Vec<_>) = mem::take(&mut self.proposals).into_iter().unzip();
-        if let Some(hint) = self.step(Input::Propose(batch.clone()))? {
-            for waiter in waiters {
+        let entries = mem::take(&mut self.proposals);
+        self.metrics.proposals.inc_by(entries.len() as u64);
+        let tracer = global::tracer("strata");
+        let mut propose_spans: Vec<BoxedSpan> = entries
+            .iter()
+            .map(|(_, _, cx)| tracer.start_with_context("raft.propose", cx))
+            .collect();
+        let batch: Vec<Vec<u8>> = entries.iter().map(|(bytes, _, _)| bytes.clone()).collect();
+        let refused = self.step(Input::Propose(batch))?;
+        for span in &mut propose_spans {
+            span.end();
+        }
+        if let Some(hint) = refused {
+            for (_, waiter, _) in entries {
                 waiter.refuse(hint);
             }
             return Ok(());
         }
-        let first = self.raft.last_index() + 1 - batch.len() as u64;
-        for (index, proposal) in (first..).zip(batch.into_iter().zip(waiters)) {
-            self.proposed.insert(index, proposal);
+        let first = self.raft.last_index() + 1 - entries.len() as u64;
+        for (index, (bytes, waiter, cx)) in (first..).zip(entries) {
+            let mut commit_span = tracer.start_with_context("raft.commit", &cx);
+            commit_span.set_attribute(KeyValue::new("raft.index", index as i64));
+            self.proposed.insert(
+                index,
+                PendingProposal {
+                    bytes,
+                    waiter,
+                    cx,
+                    commit_span,
+                },
+            );
         }
         Ok(())
     }
@@ -267,6 +330,7 @@ impl NodeLoop {
     fn step(&mut self, input: Input) -> io::Result<Option<u64>> {
         let outputs = self.raft.step(self.clock.now_ms(), input)?;
         let mut refused = None;
+        let tracer = global::tracer("strata");
         for output in outputs {
             match output {
                 Output::Send { to, mut message } => {
@@ -276,12 +340,21 @@ impl NodeLoop {
                     self.network.send(to, message.encode_to_vec())
                 }
                 Output::Apply { index, data } => {
+                    let pending = self.proposed.remove(&index);
+                    let mut apply_span = pending
+                        .as_ref()
+                        .filter(|p| p.bytes == data)
+                        .map(|p| tracer.start_with_context("raft.apply", &p.cx));
                     let reply = self.machine.apply(index, &data)?;
+                    if let Some(span) = &mut apply_span {
+                        span.end();
+                    }
                     self.applied = index;
-                    if let Some((proposed, waiter)) = self.proposed.remove(&index)
-                        && proposed == data
+                    if let Some(mut pending) = pending
+                        && pending.bytes == data
                     {
-                        waiter.send(true, reply);
+                        pending.commit_span.end();
+                        pending.waiter.send(true, reply);
                     }
                 }
                 Output::Restore { index, data } => {
@@ -289,11 +362,13 @@ impl NodeLoop {
                     self.applied = index;
                     if self.opened {
                         self.snapshots_installed += 1;
+                        self.metrics.snapshots.inc();
                     }
                 }
                 Output::ReadReady { id, index } => {
-                    if let Some(query) = self.reads.remove(&id) {
-                        self.ready.push((index, query));
+                    if let Some((query, cx, mut span)) = self.reads.remove(&id) {
+                        span.end();
+                        self.ready.push((index, query, cx));
                     }
                 }
                 Output::NotLeader { leader } => refused = Some(leader.unwrap_or(0)),
@@ -302,6 +377,7 @@ impl NodeLoop {
         }
         self.opened = true;
         self.network.learn(&self.raft.membership().voters);
+        self.record_metrics();
         Ok(refused)
     }
 
@@ -309,10 +385,13 @@ impl NodeLoop {
         let applied = self.applied;
         let (ready, waiting) = mem::take(&mut self.ready)
             .into_iter()
-            .partition::<Vec<_>, _>(|(index, _)| *index <= applied);
+            .partition::<Vec<_>, _>(|(index, _, _)| *index <= applied);
         self.ready = waiting;
-        for (_, query) in ready {
+        let tracer = global::tracer("strata");
+        for (_, query, cx) in ready {
+            let mut span = tracer.start_with_context("raft.apply", &cx);
             query.answer(&self.machine)?;
+            span.end();
         }
         let (_, committed) = self.raft.committed_membership();
         let mut current: Vec<NodeId> = committed.voters.iter().map(|m| m.id).collect();
@@ -331,8 +410,10 @@ impl NodeLoop {
         let leader_hint = self.hint();
         // An accepted proposal may still commit, so dropping its reply reports an unknown outcome.
         self.proposed.clear();
-        let reads = mem::take(&mut self.reads).into_values();
-        for query in reads.chain(self.ready.drain(..).map(|(_, query)| query)) {
+        let reads = mem::take(&mut self.reads)
+            .into_values()
+            .map(|(query, _, _)| query);
+        for query in reads.chain(self.ready.drain(..).map(|(_, query, _)| query)) {
             query.refuse(leader_hint);
         }
         if let Some((_, reply)) = self.change.take() {
@@ -354,31 +435,42 @@ fn unix_ms() -> u64 {
 #[derive(Clone)]
 struct ClientApi {
     events: mpsc::Sender<Event>,
+    metrics: Arc<Metrics>,
 }
 
 impl ClientApi {
-    async fn propose(&self, op: Op) -> Result<Response<Reply>, Status> {
+    async fn propose(&self, rpc: &'static str, op: Op) -> Result<Response<Reply>, Status> {
         let command = Command {
             client_id: 0,
             op_id: 0,
             op: Some(op),
             now_ms: 0,
         };
-        self.ask(|tx| Event::Propose(command, Proposed::Broker(tx)))
-            .await
+        self.ask(rpc, |cx, tx| {
+            Event::Propose(command, Proposed::Broker(tx), cx)
+        })
+        .await
     }
 
     async fn ask<T>(
         &self,
-        make: impl FnOnce(oneshot::Sender<T>) -> Event,
+        rpc: &'static str,
+        make: impl FnOnce(Context, oneshot::Sender<T>) -> Event,
     ) -> Result<Response<T>, Status> {
+        let start = Instant::now();
+        let span = global::tracer("strata").start(rpc);
+        let cx = Context::current_with_span(span);
         let (tx, rx) = oneshot::channel();
-        self.events
-            .send(make(tx))
-            .map_err(|_| Status::unavailable("node stopped"))?;
-        rx.await
-            .map(Response::new)
-            .map_err(|_| Status::unavailable("node stopped"))
+        let result = match self.events.send(make(cx.clone(), tx)) {
+            Ok(()) => rx
+                .await
+                .map(Response::new)
+                .map_err(|_| Status::unavailable("node stopped")),
+            Err(_) => Err(Status::unavailable("node stopped")),
+        };
+        cx.span().end();
+        self.metrics.observe_rpc(rpc, start.elapsed().as_secs_f64());
+        result
     }
 }
 
@@ -395,66 +487,79 @@ impl Cluster for ClientApi {
             })),
             now_ms: 0,
         };
-        self.ask(|tx| Event::Propose(command, Proposed::Put(tx)))
-            .await
+        self.ask("put", |cx, tx| {
+            Event::Propose(command, Proposed::Put(tx), cx)
+        })
+        .await
     }
 
     async fn get(&self, request: Request<GetRequest>) -> Result<Response<GetResponse>, Status> {
         let key = request.into_inner().key;
-        self.ask(|tx| Event::Read(Query::Get(key, tx))).await
+        self.ask("get", |cx, tx| Event::Read(Query::Get(key, tx), cx))
+            .await
     }
 
     async fn change_membership(
         &self,
         request: Request<MembershipRequest>,
     ) -> Result<Response<MembershipResponse>, Status> {
-        self.ask(|tx| Event::Change(request.into_inner().voters, tx))
+        let voters = request.into_inner().voters;
+        self.ask("change_membership", |_, tx| Event::Change(voters, tx))
             .await
     }
 
     async fn status(&self, _: Request<StatusRequest>) -> Result<Response<StatusResponse>, Status> {
-        self.ask(Event::Status).await
+        self.ask("status", |_, tx| Event::Status(tx)).await
     }
 }
 
 #[tonic::async_trait]
 impl Broker for ClientApi {
     async fn create_topic(&self, request: Request<CreateTopic>) -> Result<Response<Reply>, Status> {
-        self.propose(Op::CreateTopic(request.into_inner())).await
+        self.propose("create_topic", Op::CreateTopic(request.into_inner()))
+            .await
     }
 
     async fn produce(&self, request: Request<Produce>) -> Result<Response<Reply>, Status> {
-        self.propose(Op::Produce(request.into_inner())).await
+        self.propose("produce", Op::Produce(request.into_inner()))
+            .await
     }
 
     async fn fetch(&self, request: Request<Fetch>) -> Result<Response<Reply>, Status> {
         let fetch = request.into_inner();
-        self.ask(|tx| Event::Read(Query::Fetch(fetch, tx))).await
+        self.ask("fetch", |cx, tx| Event::Read(Query::Fetch(fetch, tx), cx))
+            .await
     }
 
     async fn join_group(&self, request: Request<JoinGroup>) -> Result<Response<Reply>, Status> {
-        self.propose(Op::JoinGroup(request.into_inner())).await
+        self.propose("join_group", Op::JoinGroup(request.into_inner()))
+            .await
     }
 
     async fn heartbeat(&self, request: Request<Heartbeat>) -> Result<Response<Reply>, Status> {
-        self.propose(Op::Heartbeat(request.into_inner())).await
+        self.propose("heartbeat", Op::Heartbeat(request.into_inner()))
+            .await
     }
 
     async fn leave_group(&self, request: Request<LeaveGroup>) -> Result<Response<Reply>, Status> {
-        self.propose(Op::LeaveGroup(request.into_inner())).await
+        self.propose("leave_group", Op::LeaveGroup(request.into_inner()))
+            .await
     }
 
     async fn commit_offset(
         &self,
         request: Request<CommitOffset>,
     ) -> Result<Response<Reply>, Status> {
-        self.propose(Op::CommitOffset(request.into_inner())).await
+        self.propose("commit_offset", Op::CommitOffset(request.into_inner()))
+            .await
     }
 
     async fn fetch_offset(&self, request: Request<FetchOffset>) -> Result<Response<Reply>, Status> {
         let fetch = request.into_inner();
-        self.ask(|tx| Event::Read(Query::FetchOffset(fetch, tx)))
-            .await
+        self.ask("fetch_offset", |cx, tx| {
+            Event::Read(Query::FetchOffset(fetch, tx), cx)
+        })
+        .await
     }
 }
 
@@ -470,13 +575,15 @@ impl ClusterNode {
         config: ClusterConfig,
         client: TcpListener,
         peer: TcpListener,
+        metrics_listener: Option<TcpListener>,
     ) -> io::Result<Self> {
         let voters = if config.peers.iter().any(|m| m.id == config.id) {
             config.peers.clone()
         } else {
             Vec::new()
         };
-        let disk = FsDisk::open(&config.data_dir)?;
+        let metrics = Arc::new(Metrics::new());
+        let disk = FsDisk::open_with_metrics(&config.data_dir, metrics.fsync_duration.clone())?;
         let broker = BrokerConfig {
             log: config.raft.log,
             ..BrokerConfig::default()
@@ -493,6 +600,8 @@ impl ClusterNode {
             machine,
             network,
             clock: SystemClock::default(),
+            metrics: metrics.clone(),
+            last_leader: None,
             snapshot_every: config.raft.snapshot_every,
             applied: 0,
             opened: false,
@@ -508,9 +617,11 @@ impl ClusterNode {
         let node_loop = thread::spawn(move || node.run(events));
         let (shutdown, signal) = watch::channel(false);
         let mut client_signal = signal.clone();
-        let mut peer_signal = signal;
+        let mut peer_signal = signal.clone();
+        let metrics_signal = signal;
         let api = ClientApi {
             events: events_tx.clone(),
+            metrics: metrics.clone(),
         };
         let client_server = Server::builder()
             .add_service(NodeServer::new(NodeService { node_id: config.id }))
@@ -528,8 +639,13 @@ impl ClusterNode {
             .serve_with_incoming_shutdown(TcpIncoming::from(peer), async move {
                 let _ = peer_signal.changed().await;
             });
+        let metrics_server = async move {
+            if let Some(listener) = metrics_listener {
+                metrics::serve(listener, metrics, metrics_signal).await;
+            }
+        };
         let servers = tokio::spawn(async move {
-            let _ = tokio::join!(client_server, peer_server);
+            let _ = tokio::join!(client_server, peer_server, metrics_server);
         });
         Ok(Self {
             events: events_tx,
@@ -537,6 +653,13 @@ impl ClusterNode {
             servers,
             node_loop,
         })
+    }
+
+    pub fn stopper(&self) -> impl FnOnce() + Send + 'static {
+        let events = self.events.clone();
+        move || {
+            let _ = events.send(Event::Stop);
+        }
     }
 
     pub async fn stop(self) -> io::Result<()> {

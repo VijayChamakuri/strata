@@ -3,7 +3,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
+use prometheus_client::metrics::histogram::Histogram;
 use strata_core::Disk;
 
 #[derive(Debug)]
@@ -11,10 +13,19 @@ pub struct FsDisk {
     dir: PathBuf,
     files: BTreeMap<String, File>,
     created: BTreeSet<String>,
+    fsync_duration: Option<Histogram>,
 }
 
 impl FsDisk {
     pub fn open(dir: impl AsRef<Path>) -> io::Result<Self> {
+        Self::open_inner(dir, None)
+    }
+
+    pub fn open_with_metrics(dir: impl AsRef<Path>, fsync_duration: Histogram) -> io::Result<Self> {
+        Self::open_inner(dir, Some(fsync_duration))
+    }
+
+    fn open_inner(dir: impl AsRef<Path>, fsync_duration: Option<Histogram>) -> io::Result<Self> {
         let dir = dir.as_ref().to_path_buf();
         fs::create_dir_all(&dir)?;
         let mut files = BTreeMap::new();
@@ -29,6 +40,7 @@ impl FsDisk {
             dir,
             files,
             created: BTreeSet::new(),
+            fsync_duration,
         })
     }
 
@@ -68,10 +80,14 @@ impl Disk for FsDisk {
     }
 
     fn sync(&mut self, name: &str) -> io::Result<()> {
+        let start = Instant::now();
         self.file(name)?.sync_all()?;
         if self.created.contains(name) {
             File::open(&self.dir)?.sync_all()?;
             self.created.remove(name);
+        }
+        if let Some(histogram) = &self.fsync_duration {
+            histogram.observe(start.elapsed().as_secs_f64());
         }
         Ok(())
     }
@@ -108,7 +124,7 @@ impl Disk for FsDisk {
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
             Err(err) => return Err(err),
         }
-        Self::open(dir)
+        Self::open_inner(dir, self.fsync_duration.clone())
     }
 }
 

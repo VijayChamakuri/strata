@@ -1,0 +1,154 @@
+{
+  "command": [
+    "scripts/chaos.sh",
+    "all",
+    "--out",
+    "results/m6/chaos-kind-mac.json"
+  ],
+  "git_sha": "bcf244b7aef640ffe193b284d53ececd322ec419",
+  "git_dirty": false,
+  "image_digest": "sha256:ee39ed57693aca1f75b72cd133d70cc91057ade8ae39f4cc8c21d5c784c6860a",
+  "kind_version": "kind v0.33.0 go1.26.7 darwin/arm64",
+  "kubernetes_version": "v1.37.0",
+  "chaos_mesh_version": "2.8.9",
+  "chaos_daemon_toda_override": "v0.5.0 (arm64)",
+  "duration_secs_per_scenario": 300,
+  "os": "darwin",
+  "arch": "arm64",
+  "cpu": "Apple M2",
+  "label": "Mac development check on kind",
+  "scenario": "all",
+  "scenarios": {
+    "leader-kill": {
+      "failed_writes": 0,
+      "leader_elections": 10,
+      "linearizability": "Ok",
+      "lost_acknowledged_writes": 0,
+      "ops_completed": 26256,
+      "ops_indeterminate": 0,
+      "recovery_ms": {
+        "max": 167.450042,
+        "median": 76.489583,
+        "min": 53.275375,
+        "samples": [
+          114.061125,
+          62.525042000000006,
+          53.275375,
+          134.99645900000002,
+          66.216542,
+          76.489583,
+          136.37895799999998,
+          167.450042,
+          100.585875,
+          75.184708
+        ]
+      },
+      "terms_with_two_leaders": 0
+    },
+    "pod-kill": {
+      "failed_writes": 0,
+      "leader_elections": 1,
+      "linearizability": "Ok",
+      "lost_acknowledged_writes": 0,
+      "ops_completed": 26833,
+      "ops_indeterminate": 0,
+      "recovery_ms": {
+        "max": 61.918709,
+        "median": 12.055791999999999,
+        "min": 5.061541999999999,
+        "samples": [
+          61.918709,
+          9.820542,
+          24.488959,
+          24.52475,
+          12.055791999999999,
+          5.061541999999999,
+          12.437917,
+          5.906042,
+          6.946167,
+          19.123625
+        ]
+      },
+      "terms_with_two_leaders": 0
+    },
+    "pod-partition": {
+      "failed_writes": 0,
+      "leader_elections": 7,
+      "linearizability": "Ok",
+      "lost_acknowledged_writes": 0,
+      "ops_completed": 26864,
+      "ops_indeterminate": 0,
+      "recovery_ms": {
+        "max": 30.018208,
+        "median": 17.966709,
+        "min": 11.052084,
+        "samples": [
+          11.052084,
+          30.018208,
+          25.704583,
+          17.966709,
+          14.124334000000001,
+          13.17325,
+          22.434917
+        ]
+      },
+      "terms_with_two_leaders": 0
+    },
+    "network-delay": {
+      "failed_writes": 0,
+      "leader_elections": 1,
+      "linearizability": "Ok",
+      "lost_acknowledged_writes": 0,
+      "ops_completed": 4237,
+      "ops_indeterminate": 0,
+      "recovery_ms": {
+        "max": 330.68270900000005,
+        "median": 201.27075,
+        "min": 73.352333,
+        "samples": [
+          207.64445800000001,
+          143.632333,
+          330.68270900000005,
+          73.352333,
+          201.27075
+        ]
+      },
+      "terms_with_two_leaders": 0
+    },
+    "io-latency": {
+      "failed_writes": 0,
+      "leader_elections": 0,
+      "linearizability": "Ok",
+      "lost_acknowledged_writes": 0,
+      "ops_completed": 26323,
+      "ops_indeterminate": 0,
+      "recovery_ms": {
+        "max": 40.836125,
+        "median": 20.765792,
+        "min": 2.530708,
+        "samples": [
+          25.779792,
+          18.674875,
+          2.530708,
+          6.027958,
+          6.1903749999999995,
+          32.503583000000006,
+          4.463166999999999,
+          20.765792,
+          7.412,
+          34.860958,
+          33.375292,
+          14.764792,
+          22.476041,
+          28.144166000000002,
+          24.6325,
+          19.138667,
+          23.510666999999998,
+          40.836125,
+          7.436542
+        ]
+      },
+      "terms_with_two_leaders": 0
+    }
+  }
+}

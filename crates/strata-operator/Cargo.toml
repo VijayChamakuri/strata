@@ -1,0 +1,24 @@
+[package]
+name = "strata-operator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "strata-operator"
+path = "src/main.rs"
+
+[dependencies]
+futures-util.workspace = true
+k8s-openapi.workspace = true
+kube.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+strata-check.workspace = true
+strata-core.workspace = true
+strata-proto.workspace = true
+strata-server.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tonic.workspace = true

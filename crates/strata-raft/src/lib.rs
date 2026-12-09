@@ -72,8 +72,8 @@ pub enum Output {
     ReadReady { id: u64, index: u64 },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Role {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
     Follower,
     Candidate,
     Leader,
@@ -292,6 +292,14 @@ impl<D: Disk> Raft<D> {
 
     pub fn is_leader(&self) -> bool {
         self.role == Role::Leader
+    }
+
+    pub fn role(&self) -> Role {
+        self.role
+    }
+
+    pub fn log_bytes(&self) -> u64 {
+        self.log.bytes()
     }
 
     pub fn commit_index(&self) -> u64 {

@@ -1,0 +1,10 @@
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: strata
+    static_configs:
+      - targets:
+          - strata-1:9201
+          - strata-2:9201
+          - strata-3:9201

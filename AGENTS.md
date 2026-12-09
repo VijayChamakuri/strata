@@ -24,9 +24,12 @@ cargo run -p strata-server -- serve
 cargo run -p strata-server -- health 127.0.0.1:7101
 cargo run -p strata-server -- append 127.0.0.1:7101 hello
 cargo run -p strata-server -- read 127.0.0.1:7101 0 10
+scripts/e2e.sh all
+scripts/chaos.sh all
+docker compose up -d
 ```
 
-Cluster mode: `strata serve` with `STRATA_PEERS` (`1=127.0.0.1:7111,2=127.0.0.1:7112,3=127.0.0.1:7113`) and optionally `STRATA_PEER_ADDR`; clients use `strata kv put|get`, `strata members`, `strata topic create`, `strata produce` and `strata consume`; `STRATA_GROUP_COMMIT` (on or off) sets group commit. Tests bind `127.0.0.1:0`; manual clusters use the ADR 0001 ports.
+Cluster mode: `strata serve` with `STRATA_PEERS` (`1=127.0.0.1:7111,2=127.0.0.1:7112,3=127.0.0.1:7113`), optional `STRATA_PEER_ADDR`, `STRATA_METRICS_ADDR` (9201-9203), optional `OTEL_EXPORTER_OTLP_ENDPOINT` (off by default); clients use `strata kv put|get`, `strata members`, `strata topic create`, `strata produce` and `strata consume`; `STRATA_GROUP_COMMIT` (on or off) sets group commit. Compose uses ADR 0001 ports (client 7101-7103, peer 7111-7113, metrics 9201-9203, Prometheus 9093, Grafana 3500; Tempo internal only). Tests bind `127.0.0.1:0`.
 
 The toolchain is pinned in `rust-toolchain.toml`. `protoc` is vendored; no system install is needed. Fuzzing alone uses the pinned `nightly-2026-11-20` with cargo-fuzz 0.13.2 (`rustup toolchain install nightly-2026-11-20 --profile minimal`, `cargo install cargo-fuzz --version 0.13.2 --locked`); `fuzz/` is outside the workspace.
 
@@ -60,4 +63,4 @@ The toolchain is pinned in `rust-toolchain.toml`. `protoc` is vendored; no syste
 
 ## Current state
 
-M5 merged: topics, consumer groups, group commit, compaction, proptest, fuzzing, nightly seeds; runs in results/m5/.
+M6 merged: operator, kind e2e, Chaos Mesh, metrics, tracing, runbook; runs in results/m6/.

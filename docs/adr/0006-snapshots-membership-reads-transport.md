@@ -27,7 +27,7 @@ Status: accepted. Extends ADR 0004 (new inputs and outputs) and ADR 0005 (reads 
 
 ## Transport and node loop
 
-- `strata-server` runs Raft unchanged. A peer gRPC service (`Peer.Send`) carries encoded `RaftMessage` bytes. `TcpNetwork` implements the `Network` trait: `send` queues to a per-peer task that owns a lazily connected gRPC client (200 ms connect and 500 ms request timeouts; a failed send is dropped and Raft retries), and `recv` drains an inbound channel fed by the peer service.
+- `strata-server` runs Raft unchanged. A peer gRPC service (`Peer.Send`) carries encoded `RaftMessage` bytes. `TcpNetwork` implements the `Network` trait: `send` queues into a bounded per-peer channel (32 messages; overflow is dropped and Raft retries) drained with pipelined HTTP/2 sends (up to 16 in flight, 1000 ms connect and request timeouts; fixed in M6 after 100 ms network delay stalled a serial unbounded queue, `seeds/m6/chaos-network-delay-serial-peer-send.md`), and `recv` drains an inbound channel fed by the peer service.
 - The node loop is an OS thread that owns Raft, the KV and `FsDisk`. It ticks every 10 ms from `SystemClock` and takes peer messages and client requests from channels; tonic handlers only pass messages to it.
 - The `Cluster` service on the client port has `Put`, `Get`, `ChangeMembership` and `Status`. A non-leader answers `ok: false` with a leader hint. A put accepted by a node that then loses leadership gets an error, because its outcome is unknown.
 - Stopping a node ends the node loop and then shuts both servers down gracefully, which closes peer connections so a restarted node on the same ports is reachable (`seeds/m4/real-socket-restart-same-ports.md`).

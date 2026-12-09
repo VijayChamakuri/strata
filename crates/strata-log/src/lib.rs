@@ -363,6 +363,10 @@ impl<D: Disk> Log<D> {
         self.next
     }
 
+    pub fn bytes(&self) -> u64 {
+        self.segments.iter().map(|s| s.size).sum()
+    }
+
     fn position(&self, offset: u64) -> usize {
         self.index.partition_point(|e| e.offset < offset)
     }

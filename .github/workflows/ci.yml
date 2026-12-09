@@ -31,3 +31,17 @@ jobs:
       - run: cargo install cargo-fuzz --version 0.13.2 --locked
       - run: cargo "+$NIGHTLY" fuzz run log_frames -- -max_total_time=60
       - run: cargo "+$NIGHTLY" fuzz run raft_step -- -max_total_time=60
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64 -o "$HOME/.local/bin/kind"
+          echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  $HOME/.local/bin/kind" | sha256sum -c -
+          chmod +x "$HOME/.local/bin/kind"
+          curl -fsSL https://dl.k8s.io/release/v1.37.3/bin/linux/amd64/kubectl -o "$HOME/.local/bin/kubectl"
+          echo "9a1b55af2795b25dd288dbef62387db9b5530087ab918d28c6ad067f2e3cb07c  $HOME/.local/bin/kubectl" | sha256sum -c -
+          chmod +x "$HOME/.local/bin/kubectl"
+      - run: scripts/e2e.sh all

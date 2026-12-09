@@ -11,6 +11,7 @@ service Peer {
 message PeerMessage {
   uint64 from = 1;
   bytes message = 2;
+  uint64 to = 3;
 }
 
 message PeerAck {}

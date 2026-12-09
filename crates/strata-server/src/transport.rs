@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use strata_core::{Envelope, Network, NodeId};
@@ -7,17 +7,21 @@ use strata_proto::v1::peer_client::PeerClient;
 use strata_proto::v1::peer_server::Peer;
 use strata_proto::v1::{Member, PeerAck, PeerMessage};
 use tokio::runtime::Handle;
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::Semaphore;
+use tokio::sync::mpsc::{Sender, channel};
 use tonic::transport::Endpoint;
 use tonic::{Request, Response, Status};
 
 use crate::cluster::Event;
 
+const PEER_QUEUE: usize = 32;
+const PEER_IN_FLIGHT: usize = 16;
+
 pub struct TcpNetwork {
     id: NodeId,
     inbound: mpsc::Receiver<Envelope>,
     addrs: BTreeMap<NodeId, String>,
-    outbound: BTreeMap<NodeId, UnboundedSender<Vec<u8>>>,
+    outbound: BTreeMap<NodeId, Sender<Vec<u8>>>,
     runtime: Handle,
 }
 
@@ -44,19 +48,28 @@ impl TcpNetwork {
         }
     }
 
-    fn sender(&mut self, to: NodeId) -> Option<&UnboundedSender<Vec<u8>>> {
+    fn sender(&mut self, to: NodeId) -> Option<&Sender<Vec<u8>>> {
         if !self.outbound.contains_key(&to) {
             let _runtime = self.runtime.enter();
             let endpoint = Endpoint::from_shared(format!("http://{}", self.addrs.get(&to)?))
                 .ok()?
-                .connect_timeout(Duration::from_millis(200))
-                .timeout(Duration::from_millis(500));
-            let mut client = PeerClient::new(endpoint.connect_lazy());
-            let (tx, mut rx) = unbounded_channel::<Vec<u8>>();
+                .connect_timeout(Duration::from_millis(1000))
+                .timeout(Duration::from_millis(1000));
+            let client = PeerClient::new(endpoint.connect_lazy());
+            let (tx, mut rx) = channel::<Vec<u8>>(PEER_QUEUE);
             let from = self.id;
+            let runtime = self.runtime.clone();
             self.runtime.spawn(async move {
+                let permits = Arc::new(Semaphore::new(PEER_IN_FLIGHT));
                 while let Some(message) = rx.recv().await {
-                    let _ = client.send(PeerMessage { from, message }).await;
+                    let Ok(permit) = permits.clone().acquire_owned().await else {
+                        break;
+                    };
+                    let mut client = client.clone();
+                    runtime.spawn(async move {
+                        let _permit = permit;
+                        let _ = client.send(PeerMessage { from, message, to }).await;
+                    });
                 }
             });
             self.outbound.insert(to, tx);
@@ -68,7 +81,7 @@ impl TcpNetwork {
 impl Network for TcpNetwork {
     fn send(&mut self, to: NodeId, payload: Vec<u8>) {
         if let Some(sender) = self.sender(to) {
-            let _ = sender.send(payload);
+            let _ = sender.try_send(payload);
         }
     }
 
@@ -87,6 +100,9 @@ pub struct PeerService {
 impl Peer for PeerService {
     async fn send(&self, request: Request<PeerMessage>) -> Result<Response<PeerAck>, Status> {
         let message = request.into_inner();
+        if message.to != 0 && message.to != self.id {
+            return Ok(Response::new(PeerAck {}));
+        }
         let envelope = Envelope {
             from: message.from,
             to: self.id,

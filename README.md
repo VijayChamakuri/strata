@@ -29,7 +29,7 @@ flowchart LR
     api --> obs
 ```
 
-Status: M5: partitioned topics, consumer groups, group commit, compaction.
+Status: M6: Kubernetes operator, kind e2e, Chaos Mesh, metrics and tracing.
 
 ## Quickstart
 
@@ -71,11 +71,37 @@ cargo run -p strata-sim --release --example run_seeds -- --profile membership --
 
 M5's real finds are in [seeds/m5](seeds/m5): a torn group-commit batch (`faults` seed 87), a reopened partition log that skipped a sync (`topics` seed 2), voters that never campaigned after restarting from an older snapshot (`membership` seed 8622), a malformed AppendEntries found by the `raft_step` fuzzer, and a segment offset overflow found by the `log_frames` fuzzer.
 
-`serve` reads `STRATA_NODE_ID` (default 1), `STRATA_CLIENT_ADDR` (default 127.0.0.1:7101), `STRATA_DATA_DIR` (default ./data/node-1), `STRATA_FSYNC` (always or never, default always), and for cluster mode `STRATA_PEERS`, `STRATA_PEER_ADDR` and `STRATA_GROUP_COMMIT` (on or off, default on); without `STRATA_PEERS` it runs the single-node log. See `.env.example`.
+`serve` reads `STRATA_NODE_ID` (default 1, or `auto` with `STRATA_POD_NAME`), `STRATA_CLIENT_ADDR` (default 127.0.0.1:7101), `STRATA_DATA_DIR` (default ./data/node-1), `STRATA_FSYNC` (always or never, default always), `STRATA_METRICS_ADDR` (default 127.0.0.1:9201-9203 by node id, or `off`), optional `OTEL_EXPORTER_OTLP_ENDPOINT` (off by default), and for cluster mode `STRATA_PEERS`, `STRATA_PEER_ADDR`, `STRATA_CLIENT_SERVICE` and `STRATA_GROUP_COMMIT` (on or off, default on); without `STRATA_PEERS` it runs the single-node log. See `.env.example`.
+
+## Run on Kubernetes
+
+Build and load images into kind (`strata-dev`), install the CRD and operator, and create a 3-node `StrataCluster`:
+
+```sh
+docker build -t strata:v1 .
+docker build --target operator -t strata-operator:local .
+kind create cluster --name strata-dev --image kindest/node:v1.37.0
+kind load docker-image strata:v1 strata-operator:local --name strata-dev
+kubectl apply -f deploy/k8s/crd.yaml -f deploy/k8s/operator.yaml -f deploy/k8s/cluster.yaml
+scripts/e2e.sh upgrade
+```
+
+Local observability stack (3 nodes, Prometheus on `9093`, Grafana on `3500`, internal Tempo):
+
+```sh
+docker compose up -d
+```
+
+## Limits
+
+- `InstallSnapshot` is not chunked: partition data shipped to a lagging node must fit in one 4 MiB gRPC message.
+- Compaction loads a whole partition into memory before rewriting closed segments.
+- `strata-log` alone cannot detect a missing middle segment; `strata-raft` refuses a gap on open.
 
 ## Docs
 
 - [Blueprint](docs/design/blueprint.md)
 - [Architecture decisions](docs/adr/)
 - [Failure modes](docs/design/failure-modes.md)
+- [Operations runbook](docs/runbook.md)
 - [Contributor and agent rules](AGENTS.md)

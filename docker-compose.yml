@@ -1,0 +1,90 @@
+name: strata
+
+x-strata-env: &strata-env
+  STRATA_CLIENT_ADDR: 0.0.0.0:7101
+  STRATA_PEER_ADDR: 0.0.0.0:7111
+  STRATA_METRICS_ADDR: 0.0.0.0:9201
+  STRATA_DATA_DIR: /data
+  STRATA_PEERS: 1=strata-1:7111,2=strata-2:7111,3=strata-3:7111
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4317
+
+services:
+  strata-1:
+    build: .
+    image: strata:local
+    pull_policy: never
+    environment:
+      <<: *strata-env
+      STRATA_NODE_ID: "1"
+    ports:
+      - "127.0.0.1:${STRATA_NODE1_CLIENT_PORT:-7101}:7101"
+      - "127.0.0.1:${STRATA_NODE1_METRICS_PORT:-9201}:9201"
+    volumes:
+      - strata-1-data:/data
+
+  strata-2:
+    build: .
+    image: strata:local
+    pull_policy: never
+    depends_on:
+      - strata-1
+    environment:
+      <<: *strata-env
+      STRATA_NODE_ID: "2"
+    ports:
+      - "127.0.0.1:${STRATA_NODE2_CLIENT_PORT:-7102}:7101"
+      - "127.0.0.1:${STRATA_NODE2_METRICS_PORT:-9202}:9201"
+    volumes:
+      - strata-2-data:/data
+
+  strata-3:
+    build: .
+    image: strata:local
+    pull_policy: never
+    depends_on:
+      - strata-1
+    environment:
+      <<: *strata-env
+      STRATA_NODE_ID: "3"
+    ports:
+      - "127.0.0.1:${STRATA_NODE3_CLIENT_PORT:-7103}:7101"
+      - "127.0.0.1:${STRATA_NODE3_METRICS_PORT:-9203}:9201"
+    volumes:
+      - strata-3-data:/data
+
+  tempo:
+    image: grafana/tempo:2.8.0
+    command: ["-config.file=/etc/tempo.yml"]
+    volumes:
+      - ./deploy/observability/tempo.yml:/etc/tempo.yml:ro
+      - tempo-data:/var/tempo
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    command: ["--config.file=/etc/prometheus/prometheus.yml"]
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9093}:9090"
+    volumes:
+      - ./deploy/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+  grafana:
+    image: grafana/grafana:12.0.0
+    depends_on:
+      - prometheus
+      - tempo
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/strata.json
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3500}:3000"
+    volumes:
+      - ./deploy/observability/grafana/provisioning/datasources/datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml:ro
+      - ./deploy/observability/grafana/provisioning/dashboards/dashboards.yml:/etc/grafana/provisioning/dashboards/dashboards.yml:ro
+      - ./deploy/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+
+volumes:
+  strata-1-data:
+  strata-2-data:
+  strata-3-data:
+  tempo-data:
