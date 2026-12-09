@@ -1994,5 +1994,1087 @@
         ]
       }
     ]
+  },
+  "after_pinned_retention": {
+    "scenario": "Same scenario as after_follower_restart, on the build that keeps log entries pinned for a follower installing a snapshot and drops a prepared transfer once Raft sends that follower entries (STRATA_CATCH_UP_ENTRIES 5,000 and STRATA_MAX_PINNED_ENTRIES 1,000,000, both defaults). snapshots_needed is strata_install_snapshot_sends_total summed over all nodes; from this build it counts only transfers that were streamed. caught_up_at_s and restarted_node_samples are defined as in after_catch_up_window.",
+    "trials": [
+      {
+        "git_sha": "fa1980e363a988772596596ebebaa465f2bc398b",
+        "result": {
+          "errors": 522,
+          "errors_by_kind": {
+            "strata:NotLeader": 522
+          },
+          "latency_ms": {
+            "max": 2007.039,
+            "min": 0.785,
+            "p50": 2.127,
+            "p99": 14.935,
+            "p999": 45.631
+          },
+          "ops": 306931,
+          "ops_per_s": 5115.516666666666,
+          "raft_nodes": {
+            "end": [
+              {
+                "endpoint": "127.0.0.1:7101",
+                "leader": false,
+                "snapshots_installed": 2,
+                "term": 5
+              },
+              {
+                "endpoint": "127.0.0.1:7102",
+                "leader": false,
+                "snapshots_installed": 0,
+                "term": 5
+              },
+              {
+                "endpoint": "127.0.0.1:7103",
+                "leader": true,
+                "snapshots_installed": 0,
+                "term": 5
+              }
+            ],
+            "start": [
+              {
+                "endpoint": "127.0.0.1:7101",
+                "leader": false,
+                "snapshots_installed": 0,
+                "term": 1
+              },
+              {
+                "endpoint": "127.0.0.1:7102",
+                "leader": true,
+                "snapshots_installed": 0,
+                "term": 1
+              },
+              {
+                "endpoint": "127.0.0.1:7103",
+                "leader": false,
+                "snapshots_installed": 0,
+                "term": 1
+              }
+            ]
+          }
+        },
+        "stopped_node": 1,
+        "leader_at_stop": 2,
+        "stopped_at_s": 20.461,
+        "restarted_at_s": 40.511,
+        "leader_commit_at_restart": 261052,
+        "load_end_s": 70.448,
+        "ship_calls": 4,
+        "ship_total_seconds": 3.809686088,
+        "ship_max_seconds": 1.405571245,
+        "largest_snapshot_bytes": 293149092,
+        "snapshot_heartbeats_queued": 144,
+        "transfers_in_flight_s": [
+          41.521,
+          51.624
+        ],
+        "terms_while_transfers_in_flight": [
+          1,
+          4
+        ],
+        "leaders_while_transfers_in_flight": [
+          2
+        ],
+        "term_changes": [
+          {
+            "between_s": [
+              43.543,
+              44.546
+            ],
+            "terms_before": [
+              1
+            ],
+            "terms_after": [
+              1,
+              4
+            ],
+            "during_transfer_window": true
+          },
+          {
+            "between_s": [
+              44.546,
+              45.562
+            ],
+            "terms_before": [
+              1,
+              4
+            ],
+            "terms_after": [
+              4
+            ],
+            "during_transfer_window": true
+          },
+          {
+            "between_s": [
+              51.624,
+              52.628
+            ],
+            "terms_before": [
+              4
+            ],
+            "terms_after": [
+              5
+            ],
+            "during_transfer_window": false
+          }
+        ],
+        "leader_changes_by_node": [
+          null,
+          1,
+          1
+        ],
+        "term_by_node": [
+          5,
+          5,
+          5
+        ],
+        "converged_at_s": 70.955,
+        "converged_after_load_end_s": 0.507,
+        "applied_index_by_node": [
+          367817,
+          367817,
+          367817
+        ],
+        "follower_failed_to_catch_up": false,
+        "snapshots_needed": 3,
+        "caught_up_at_s": 53.629,
+        "caught_up_after_restart_s": 13.118,
+        "caught_up_before_load_end": true,
+        "restarted_node_samples": [
+          [
+            41.521,
+            117528,
+            266301
+          ],
+          [
+            42.539,
+            117528,
+            269915
+          ],
+          [
+            43.543,
+            117528,
+            272153
+          ],
+          [
+            44.546,
+            117528,
+            272172
+          ],
+          [
+            45.562,
+            260887,
+            272190
+          ],
+          [
+            46.564,
+            260887,
+            273684
+          ],
+          [
+            47.578,
+            260887,
+            274818
+          ],
+          [
+            48.591,
+            260887,
+            276092
+          ],
+          [
+            49.6,
+            260887,
+            276841
+          ],
+          [
+            50.61,
+            260887,
+            278027
+          ],
+          [
+            51.624,
+            273944,
+            279090
+          ],
+          [
+            52.628,
+            278104,
+            279958
+          ],
+          [
+            53.629,
+            281246,
+            281272
+          ],
+          [
+            54.632,
+            282724,
+            282739
+          ],
+          [
+            55.634,
+            285959,
+            285976
+          ],
+          [
+            56.638,
+            292190,
+            292222
+          ],
+          [
+            57.641,
+            298732,
+            298758
+          ],
+          [
+            58.643,
+            304522,
+            304547
+          ],
+          [
+            59.645,
+            310489,
+            310502
+          ],
+          [
+            60.648,
+            315499,
+            315516
+          ],
+          [
+            61.653,
+            320285,
+            320301
+          ],
+          [
+            62.656,
+            323994,
+            324010
+          ],
+          [
+            63.659,
+            329124,
+            329146
+          ],
+          [
+            64.66,
+            335667,
+            335683
+          ],
+          [
+            65.662,
+            342280,
+            342283
+          ],
+          [
+            66.665,
+            348086,
+            348102
+          ],
+          [
+            67.673,
+            351318,
+            351334
+          ],
+          [
+            68.678,
+            355636,
+            355668
+          ],
+          [
+            69.681,
+            362708,
+            362724
+          ],
+          [
+            70.448,
+            367805,
+            367817
+          ],
+          [
+            70.955,
+            367817,
+            367817
+          ]
+        ]
+      },
+      {
+        "git_sha": "fa1980e363a988772596596ebebaa465f2bc398b",
+        "result": {
+          "errors": 204,
+          "errors_by_kind": {
+            "strata:NotLeader": 204
+          },
+          "latency_ms": {
+            "max": 3362.815,
+            "min": 0.857,
+            "p50": 2.525,
+            "p99": 20.463,
+            "p999": 83.327
+          },
+          "ops": 226522,
+          "ops_per_s": 3775.366666666667,
+          "raft_nodes": {
+            "end": [
+              {
+                "endpoint": "127.0.0.1:7101",
+                "leader": false,
+                "snapshots_installed": 4,
+                "term": 7
+              },
+              {
+                "endpoint": "127.0.0.1:7102",
+                "leader": true,
+                "snapshots_installed": 0,
+                "term": 7
+              },
+              {
+                "endpoint": "127.0.0.1:7103",
+                "leader": false,
+                "snapshots_installed": 0,
+                "term": 7
+              }
+            ],
+            "start": [
+              {
+                "endpoint": "127.0.0.1:7101",
+                "leader": false,
+                "snapshots_installed": 0,
+                "term": 1
+              },
+              {
+                "endpoint": "127.0.0.1:7102",
+                "leader": false,
+                "snapshots_installed": 0,
+                "term": 1
+              },
+              {
+                "endpoint": "127.0.0.1:7103",
+                "leader": true,
+                "snapshots_installed": 0,
+                "term": 1
+              }
+            ]
+          }
+        },
+        "stopped_node": 1,
+        "leader_at_stop": 3,
+        "stopped_at_s": 20.392,
+        "restarted_at_s": 40.543,
+        "leader_commit_at_restart": 216556,
+        "load_end_s": 70.282,
+        "ship_calls": 5,
+        "ship_total_seconds": 8.731094998,
+        "ship_max_seconds": 3.079985763,
+        "largest_snapshot_bytes": 274895482,
+        "snapshot_heartbeats_queued": 392,
+        "transfers_in_flight_s": [
+          41.553,
+          62.903
+        ],
+        "terms_while_transfers_in_flight": [
+          1,
+          4
+        ],
+        "leaders_while_transfers_in_flight": [
+          2,
+          3
+        ],
+        "term_changes": [
+          {
+            "between_s": [
+              54.789,
+              55.823
+            ],
+            "terms_before": [
+              1
+            ],
+            "terms_after": [
+              4
+            ],
+            "during_transfer_window": true
+          },
+          {
+            "between_s": [
+              62.903,
+              63.935
+            ],
+            "terms_before": [
+              4
+            ],
+            "terms_after": [
+              4,
+              7
+            ],
+            "during_transfer_window": false
+          },
+          {
+            "between_s": [
+              65.952,
+              66.956
+            ],
+            "terms_before": [
+              4,
+              7
+            ],
+            "terms_after": [
+              7
+            ],
+            "during_transfer_window": false
+          }
+        ],
+        "leader_changes_by_node": [
+          null,
+          1,
+          1
+        ],
+        "term_by_node": [
+          7,
+          7,
+          7
+        ],
+        "converged_at_s": 70.786,
+        "converged_after_load_end_s": 0.504,
+        "applied_index_by_node": [
+          270106,
+          270106,
+          270106
+        ],
+        "follower_failed_to_catch_up": false,
+        "snapshots_needed": 4,
+        "caught_up_at_s": 66.956,
+        "caught_up_after_restart_s": 26.413,
+        "caught_up_before_load_end": true,
+        "restarted_node_samples": [
+          [
+            41.553,
+            101718,
+            220279
+          ],
+          [
+            42.57,
+            101718,
+            224787
+          ],
+          [
+            43.577,
+            101718,
+            227942
+          ],
+          [
+            44.591,
+            101718,
+            230154
+          ],
+          [
+            45.607,
+            101718,
+            232318
+          ],
+          [
+            46.613,
+            215698,
+            235333
+          ],
+          [
+            47.622,
+            215698,
+            238204
+          ],
+          [
+            48.65,
+            215698,
+            241294
+          ],
+          [
+            49.683,
+            215698,
+            243561
+          ],
+          [
+            50.718,
+            215698,
+            245821
+          ],
+          [
+            51.729,
+            215698,
+            247761
+          ],
+          [
+            52.743,
+            231771,
+            249140
+          ],
+          [
+            53.759,
+            231771,
+            251011
+          ],
+          [
+            54.789,
+            231771,
+            252879
+          ],
+          [
+            55.823,
+            231771,
+            253629
+          ],
+          [
+            56.827,
+            231771,
+            255836
+          ],
+          [
+            57.86,
+            231771,
+            257590
+          ],
+          [
+            58.867,
+            231771,
+            259204
+          ],
+          [
+            59.886,
+            231771,
+            260262
+          ],
+          [
+            60.892,
+            231771,
+            261476
+          ],
+          [
+            61.898,
+            252589,
+            262133
+          ],
+          [
+            62.903,
+            252589,
+            262938
+          ],
+          [
+            63.935,
+            252589,
+            262959
+          ],
+          [
+            64.942,
+            252589,
+            262959
+          ],
+          [
+            65.952,
+            252589,
+            262959
+          ],
+          [
+            66.956,
+            263574,
+            263709
+          ],
+          [
+            67.961,
+            265515,
+            265531
+          ],
+          [
+            68.964,
+            267428,
+            267440
+          ],
+          [
+            69.965,
+            268835,
+            268845
+          ],
+          [
+            70.282,
+            270106,
+            270106
+          ],
+          [
+            70.786,
+            270106,
+            270106
+          ]
+        ]
+      },
+      {
+        "git_sha": "fa1980e363a988772596596ebebaa465f2bc398b",
+        "result": {
+          "errors": 2201,
+          "errors_by_kind": {
+            "strata:NotLeader": 2201
+          },
+          "latency_ms": {
+            "max": 1373.183,
+            "min": 0.804,
+            "p50": 2.357,
+            "p99": 15.887,
+            "p999": 71.871
+          },
+          "ops": 275877,
+          "ops_per_s": 4597.95,
+          "raft_nodes": {
+            "end": [
+              {
+                "endpoint": "127.0.0.1:7101",
+                "leader": false,
+                "snapshots_installed": 3,
+                "term": 11
+              },
+              {
+                "endpoint": "127.0.0.1:7102",
+                "leader": true,
+                "snapshots_installed": 0,
+                "term": 11
+              },
+              {
+                "endpoint": "127.0.0.1:7103",
+                "leader": false,
+                "snapshots_installed": 0,
+                "term": 11
+              }
+            ],
+            "start": [
+              {
+                "endpoint": "127.0.0.1:7101",
+                "leader": false,
+                "snapshots_installed": 0,
+                "term": 1
+              },
+              {
+                "endpoint": "127.0.0.1:7102",
+                "leader": false,
+                "snapshots_installed": 0,
+                "term": 1
+              },
+              {
+                "endpoint": "127.0.0.1:7103",
+                "leader": true,
+                "snapshots_installed": 0,
+                "term": 1
+              }
+            ]
+          }
+        },
+        "stopped_node": 1,
+        "leader_at_stop": 3,
+        "stopped_at_s": 20.348,
+        "restarted_at_s": 40.515,
+        "leader_commit_at_restart": 219944,
+        "load_end_s": 70.276,
+        "ship_calls": 5,
+        "ship_total_seconds": 7.354849584,
+        "ship_max_seconds": 1.794181516,
+        "largest_snapshot_bytes": 266877481,
+        "snapshot_heartbeats_queued": 211,
+        "transfers_in_flight_s": [
+          41.52,
+          54.688
+        ],
+        "terms_while_transfers_in_flight": [
+          3,
+          6,
+          9
+        ],
+        "leaders_while_transfers_in_flight": [
+          2,
+          3
+        ],
+        "term_changes": [
+          {
+            "between_s": [
+              13.306,
+              14.308
+            ],
+            "terms_before": [
+              1
+            ],
+            "terms_after": [
+              1,
+              2
+            ],
+            "during_transfer_window": false
+          },
+          {
+            "between_s": [
+              14.308,
+              15.312
+            ],
+            "terms_before": [
+              1,
+              2
+            ],
+            "terms_after": [
+              3
+            ],
+            "during_transfer_window": false
+          },
+          {
+            "between_s": [
+              42.543,
+              43.559
+            ],
+            "terms_before": [
+              3
+            ],
+            "terms_after": [
+              3,
+              6
+            ],
+            "during_transfer_window": true
+          },
+          {
+            "between_s": [
+              43.559,
+              44.569
+            ],
+            "terms_before": [
+              3,
+              6
+            ],
+            "terms_after": [
+              6
+            ],
+            "during_transfer_window": true
+          },
+          {
+            "between_s": [
+              48.629,
+              49.651
+            ],
+            "terms_before": [
+              6
+            ],
+            "terms_after": [
+              9
+            ],
+            "during_transfer_window": true
+          },
+          {
+            "between_s": [
+              54.688,
+              55.694
+            ],
+            "terms_before": [
+              9
+            ],
+            "terms_after": [
+              11
+            ],
+            "during_transfer_window": false
+          }
+        ],
+        "leader_changes_by_node": [
+          null,
+          1,
+          1
+        ],
+        "term_by_node": [
+          11,
+          11,
+          11
+        ],
+        "converged_at_s": 70.78,
+        "converged_after_load_end_s": 0.504,
+        "applied_index_by_node": [
+          333375,
+          333375,
+          333375
+        ],
+        "follower_failed_to_catch_up": false,
+        "snapshots_needed": 3,
+        "caught_up_at_s": 56.706,
+        "caught_up_after_restart_s": 16.191,
+        "caught_up_before_load_end": true,
+        "restarted_node_samples": [
+          [
+            41.52,
+            105026,
+            225878
+          ],
+          [
+            42.543,
+            105026,
+            230545
+          ],
+          [
+            43.559,
+            105026,
+            232864
+          ],
+          [
+            44.569,
+            219849,
+            233429
+          ],
+          [
+            45.576,
+            219849,
+            236239
+          ],
+          [
+            46.619,
+            219849,
+            238687
+          ],
+          [
+            47.622,
+            219849,
+            240438
+          ],
+          [
+            48.629,
+            232942,
+            244110
+          ],
+          [
+            49.651,
+            232942,
+            245344
+          ],
+          [
+            50.657,
+            232942,
+            248530
+          ],
+          [
+            51.673,
+            232942,
+            250753
+          ],
+          [
+            52.68,
+            232942,
+            252399
+          ],
+          [
+            53.683,
+            232942,
+            253168
+          ],
+          [
+            54.688,
+            244250,
+            253775
+          ],
+          [
+            55.694,
+            248474,
+            254773
+          ],
+          [
+            56.706,
+            257885,
+            257909
+          ],
+          [
+            57.715,
+            262274,
+            262291
+          ],
+          [
+            58.722,
+            267594,
+            267622
+          ],
+          [
+            59.727,
+            273360,
+            273376
+          ],
+          [
+            60.73,
+            280147,
+            280163
+          ],
+          [
+            61.737,
+            286358,
+            286390
+          ],
+          [
+            62.74,
+            291502,
+            291518
+          ],
+          [
+            63.744,
+            296660,
+            296676
+          ],
+          [
+            64.746,
+            301959,
+            301975
+          ],
+          [
+            65.748,
+            308536,
+            308546
+          ],
+          [
+            66.752,
+            313893,
+            313917
+          ],
+          [
+            67.757,
+            318082,
+            318099
+          ],
+          [
+            68.759,
+            323663,
+            323665
+          ],
+          [
+            69.761,
+            329728,
+            329744
+          ],
+          [
+            70.276,
+            333375,
+            333375
+          ],
+          [
+            70.78,
+            333375,
+            333375
+          ]
+        ]
+      }
+    ]
+  },
+  "second_transfer_diagnosis": {
+    "scenario": "Three more runs of the after_follower_restart scenario on 7def23f with STRATA_CATCH_UP_ENTRIES=50000 (the setting of a one-off run whose follower needed two transfers), sampling every node about every 20 ms for 20 s after the restart in addition to the 1 s samples. Each run lists when the restarted follower finished installing the first snapshot, when the leader finished preparing a second one, the follower applied index and highest other commit index at that moment, the terms seen in between, and every term increase with the node that was candidate or leader in the new term at its first sample.",
+    "runs": [
+      {
+        "stopped_node": 1,
+        "restarted_at_s": 40.661,
+        "first_install": {
+          "at_s": 44.734,
+          "applied_index": 132554
+        },
+        "second_transfer_prepared": {
+          "at_s": 46.235,
+          "restarted_applied_index": 143952,
+          "highest_other_commit_index": 143975
+        },
+        "terms_between": [
+          6
+        ],
+        "term_increases": [
+          {
+            "at_s": 40.725,
+            "term": 5,
+            "started_by": [
+              2
+            ]
+          },
+          {
+            "at_s": 40.757,
+            "term": 6,
+            "started_by": [
+              3
+            ]
+          },
+          {
+            "at_s": 51.555,
+            "term": 7,
+            "started_by": [
+              2
+            ]
+          },
+          {
+            "at_s": 51.763,
+            "term": 8,
+            "started_by": [
+              2
+            ]
+          },
+          {
+            "at_s": 51.819,
+            "term": 9,
+            "started_by": [
+              1
+            ]
+          }
+        ],
+        "first_increase_after_restart_started_by": [
+          2
+        ]
+      },
+      {
+        "stopped_node": 2,
+        "restarted_at_s": 40.262,
+        "first_install": {
+          "at_s": 43.955,
+          "applied_index": 163743
+        },
+        "second_transfer_prepared": {
+          "at_s": 45.574,
+          "restarted_applied_index": 175839,
+          "highest_other_commit_index": 175943
+        },
+        "terms_between": [
+          3
+        ],
+        "term_increases": [],
+        "first_increase_after_restart_started_by": null
+      },
+      {
+        "stopped_node": 1,
+        "restarted_at_s": 40.756,
+        "first_install": {
+          "at_s": 49.822,
+          "applied_index": 213745
+        },
+        "second_transfer_prepared": {
+          "at_s": 51.254,
+          "restarted_applied_index": 221617,
+          "highest_other_commit_index": 229539
+        },
+        "terms_between": [
+          1
+        ],
+        "term_increases": [
+          {
+            "at_s": 57.016,
+            "term": 2,
+            "started_by": [
+              1
+            ]
+          },
+          {
+            "at_s": 57.186,
+            "term": 3,
+            "started_by": [
+              1
+            ]
+          },
+          {
+            "at_s": 57.203,
+            "term": 4,
+            "started_by": [
+              3
+            ]
+          }
+        ],
+        "first_increase_after_restart_started_by": [
+          1
+        ]
+      }
+    ]
   }
 }
