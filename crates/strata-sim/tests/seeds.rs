@@ -52,3 +52,12 @@ fn reopened_partition_logs_sync_what_the_old_handle_left_unsynced() {
         );
     }
 }
+
+#[test]
+fn a_voter_restarted_from_an_older_snapshot_still_campaigns() {
+    let config = SimConfig {
+        millis: 10_000,
+        profile: Profile::Membership,
+    };
+    assert_eq!(Simulation::new(8622, config).run().violation, None);
+}
