@@ -109,7 +109,7 @@ docker compose up -d
 ## Limits
 
 - Snapshot transfers require memory for a complete snapshot on both peers.
-- A follower more than `STRATA_CATCH_UP_ENTRIES` (default 5,000) log entries behind receives every partition record in its snapshot; under sustained writes it may need several snapshots in a row and catch up only after writes slow ([local check](results/m8/log-path-check.json)).
+- A follower more than `STRATA_CATCH_UP_ENTRIES` (default 5,000) log entries behind receives every partition record in its snapshot. The entries the leader keeps for it are lost when leadership changes and dropped when it stays silent for 10 election timeouts while installing, so a follower restarted under sustained writes still needed 3–4 snapshots in the [local check](results/m8/log-path-check.json).
 - Compaction loads a whole partition into memory before rewriting closed segments.
 - `strata-log` alone cannot detect a missing middle segment; `strata-raft` refuses a gap on open.
 
