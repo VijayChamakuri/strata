@@ -23,8 +23,9 @@ Topics, partitions, consumer groups and the KV share one Raft group and one log.
 ## Snapshots and lagging nodes
 
 - A snapshot holds the KV snapshot, each topic's cleanup policy and next offsets, and every group's generation, members (topics, session timeout, last heartbeat) and committed offsets. It holds no records.
-- When Raft sends `InstallSnapshot`, the node fills in every record below each partition's snapshot offset from its own partition logs, compaction gaps included. The follower appends those it lacks, by offset. It saves the whole message as its snapshot file first, so a crash while it writes the records is repaired by restoring the same file again.
-- There is no chunking. Over real sockets one `InstallSnapshot` must fit the peer service's 4 MiB gRPC receive limit (tonic's default), which caps the partition data a lagging node can be sent. Chunked transfer is future work.
+- At a checkpoint the server captures each partition segment’s open file and byte length. Compaction replaces files by rename. Later appends and compactions therefore leave the captured prefix readable. The partition next offsets in the Raft snapshot bound every transfer.
+- The leader retains one checkpoint interval of trailing entries for ordinary append replication. A follower a batch behind the checkpoint can still match its preceding entry and continue from the log. When the preceding entry is unavailable, the leader probes the peer with the snapshot’s index and term. A matching follower can acknowledge that prefix through the ordinary Raft append path. When the follower needs the snapshot, a worker prepares the records from the captured segments and streams them in chunks. The node loop continues sending heartbeats during the transfer. Peers predating the streaming RPC use their original unary protocol and receive limit.
+- The receiver checks the complete stream length before submitting the snapshot to Raft. Raft checks its term and index and persists the complete snapshot before restoring the state machine. Restoration replaces each partition with the included records, preserving compaction gaps. Reopening the persisted snapshot repeats an interrupted installation. Local metadata checkpoints and snapshots from older versions retain their original recovery rules.
 
 ## Consumer groups
 

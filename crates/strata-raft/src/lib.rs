@@ -441,7 +441,11 @@ impl<D: Disk> Raft<D> {
         let membership = self.config_at(index).1.clone();
         self.terms.drain(..(index - self.snapshot_index) as usize);
         self.save_snapshot(index, term, membership, data)?;
-        self.log.truncate_before(index)
+        self.log.truncate_before(
+            index
+                .saturating_sub(self.config.snapshot_every)
+                .saturating_sub(1),
+        )
     }
 
     fn reset_election_deadline(&mut self, now: u64) {
@@ -551,7 +555,20 @@ impl<D: Disk> Raft<D> {
 
     fn send_append(&mut self, peer: NodeId) -> io::Result<()> {
         let prev = self.next_index[&peer] - 1;
-        let Some(prev_log_term) = self.term_at(prev) else {
+        let mut prev_term = self.term_at(prev);
+        if prev_term.is_none()
+            && prev > 0
+            && prev < self.snapshot_index
+            && self.snapshot_index - prev <= self.config.snapshot_every
+        {
+            prev_term = self
+                .log
+                .read(prev - 1, 1)?
+                .first()
+                .filter(|(offset, _)| *offset == prev - 1)
+                .map(|(_, entry)| record_term(entry));
+        }
+        let Some(prev_log_term) = prev_term else {
             let message = InstallSnapshot {
                 term: self.term,
                 leader_id: self.id,

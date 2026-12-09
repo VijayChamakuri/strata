@@ -112,6 +112,24 @@ fn parse_frame(data: &[u8], position: usize) -> Frame {
     }
 }
 
+pub fn visit_frames(
+    mut data: &[u8],
+    mut visit: impl FnMut(u64, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    while !data.is_empty() {
+        let Frame::Valid { len, offset } = parse_frame(data, 0) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid snapshot segment",
+            ));
+        };
+        let end = HEADER_BYTES as usize + len as usize;
+        visit(offset, &data[HEADER_BYTES as usize..end])?;
+        data = &data[end..];
+    }
+    Ok(())
+}
+
 impl<D: Disk> Log<D> {
     pub fn open(mut disk: D, config: LogConfig) -> io::Result<Self> {
         for stray in disk.list()?.iter().filter(|n| n.ends_with(COMPACT_SUFFIX)) {
@@ -365,6 +383,16 @@ impl<D: Disk> Log<D> {
 
     pub fn bytes(&self) -> u64 {
         self.segments.iter().map(|s| s.size).sum()
+    }
+
+    pub fn pin_segments<T>(
+        &self,
+        mut pin: impl FnMut(&D, &str, u64) -> io::Result<T>,
+    ) -> io::Result<Vec<T>> {
+        self.segments
+            .iter()
+            .map(|s| pin(&self.disk, &s.name, s.size))
+            .collect()
     }
 
     fn position(&self, offset: u64) -> usize {

@@ -125,4 +125,5 @@ message MachineSnapshot {
   bytes kv = 1;
   repeated TopicState topics = 2;
   repeated GroupState groups = 3;
+  bool includes_partition_records = 4;
 }

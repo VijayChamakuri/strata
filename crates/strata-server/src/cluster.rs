@@ -25,8 +25,8 @@ use strata_proto::v1::peer_server::PeerServer;
 use strata_proto::v1::raft_message::Message as RaftMessageKind;
 use strata_proto::v1::{
     Command, CommitOffset, CreateTopic, Fetch, FetchOffset, GetRequest, GetResponse, Heartbeat,
-    JoinGroup, LeaveGroup, Member, MembershipRequest, MembershipResponse, Produce, Put, PutRequest,
-    PutResponse, RaftMessage, Reply, StatusRequest, StatusResponse,
+    InstallSnapshot, JoinGroup, LeaveGroup, Member, MembershipRequest, MembershipResponse, Produce,
+    Put, PutRequest, PutResponse, RaftMessage, Reply, StatusRequest, StatusResponse,
 };
 use strata_raft::{Input, Output, Raft, RaftConfig, Role};
 use tokio::net::TcpListener;
@@ -37,6 +37,7 @@ use tonic::{Request, Response, Status};
 
 use crate::metrics::{self, Metrics};
 use crate::node::NodeService;
+use crate::snapshot::{SnapshotFiles, probe_message};
 use crate::transport::{PeerService, TcpNetwork, tcp_incoming};
 use crate::{FsDisk, SystemClock};
 
@@ -60,6 +61,8 @@ pub enum Event {
     Read(Query, Context),
     Change(Vec<Member>, oneshot::Sender<MembershipResponse>),
     Status(oneshot::Sender<StatusResponse>),
+    SnapshotProbe(InstallSnapshot, oneshot::Sender<bool>),
+    Install(InstallSnapshot),
 }
 
 fn refused(leader_hint: u64) -> Reply {
@@ -146,6 +149,8 @@ struct NodeLoop {
     metrics: Arc<Metrics>,
     last_leader: Option<NodeId>,
     snapshot_every: u64,
+    heartbeat: Duration,
+    snapshot_files: Arc<SnapshotFiles>,
     applied: u64,
     opened: bool,
     snapshots_installed: u64,
@@ -198,6 +203,7 @@ impl NodeLoop {
                 })?;
                 self.metrics.snapshots.inc();
                 self.machine.compact(unix_ms())?;
+                self.snapshot_files = Arc::new(SnapshotFiles::capture(&self.machine)?);
             }
         }
     }
@@ -235,6 +241,22 @@ impl NodeLoop {
     fn handle(&mut self, event: Event) -> io::Result<()> {
         match event {
             Event::Wake | Event::Stop => {}
+            Event::SnapshotProbe(header, reply) => {
+                self.step(Input::Message {
+                    from: header.leader_id,
+                    message: probe_message(&header),
+                })?;
+                let _ =
+                    reply.send(self.raft.term() == header.term && self.applied < header.last_index);
+            }
+            Event::Install(snapshot) => {
+                self.step(Input::Message {
+                    from: snapshot.leader_id,
+                    message: RaftMessage {
+                        message: Some(RaftMessageKind::InstallSnapshot(snapshot)),
+                    },
+                })?;
+            }
             Event::Propose(command, waiter, cx) => {
                 let command = Command {
                     now_ms: unix_ms(),
@@ -332,20 +354,18 @@ impl NodeLoop {
         let tracer = global::tracer("strata");
         for output in outputs {
             match output {
-                Output::Send { to, mut message } => {
-                    let snapshot_sends = if let Some(RaftMessageKind::InstallSnapshot(install)) =
-                        &mut message.message
-                    {
-                        let start = Instant::now();
-                        install.data = self.machine.ship(&install.data)?;
-                        self.metrics
-                            .observe_ship(start.elapsed(), install.data.len());
-                        Some(self.metrics.snapshot_sends.clone())
+                Output::Send { to, message } => {
+                    if let Some(RaftMessageKind::InstallSnapshot(install)) = message.message {
+                        self.network.snapshot(
+                            to,
+                            install,
+                            self.snapshot_files.clone(),
+                            self.metrics.clone(),
+                            self.heartbeat,
+                        );
                     } else {
-                        None
-                    };
-                    self.network
-                        .enqueue(to, message.encode_to_vec(), snapshot_sends);
+                        self.network.send(to, message.encode_to_vec());
+                    }
                 }
                 Output::Apply { index, data } => {
                     let pending = self.proposed.remove(&index);
@@ -367,6 +387,7 @@ impl NodeLoop {
                 }
                 Output::Restore { index, data } => {
                     self.machine.restore(&data)?;
+                    self.snapshot_files = Arc::new(SnapshotFiles::capture(&self.machine)?);
                     self.applied = index;
                     if self.opened {
                         self.snapshots_installed += 1;
@@ -611,6 +632,8 @@ impl ClusterNode {
             metrics: metrics.clone(),
             last_leader: None,
             snapshot_every: config.raft.snapshot_every,
+            heartbeat: Duration::from_millis(config.raft.heartbeat_ms),
+            snapshot_files: Arc::default(),
             applied: 0,
             opened: false,
             snapshots_installed: 0,

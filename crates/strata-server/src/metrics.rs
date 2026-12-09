@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use prometheus_client::encoding::EncodeLabelSet;
@@ -36,6 +36,7 @@ pub struct Metrics {
     pub log_bytes: Gauge,
     pub snapshots: Counter,
     pub snapshot_sends: Counter,
+    pub snapshot_heartbeats: Counter,
     pub snapshot_ship_duration: Histogram,
     pub snapshot_ship_max_seconds: Gauge<f64, AtomicU64>,
     pub snapshot_ship_max_bytes: Gauge,
@@ -57,6 +58,7 @@ impl Metrics {
         let log_bytes = Gauge::default();
         let snapshots = Counter::default();
         let snapshot_sends = Counter::default();
+        let snapshot_heartbeats = Counter::default();
         let snapshot_ship_duration = latency_histogram();
         let snapshot_ship_max_seconds = Gauge::default();
         let snapshot_ship_max_bytes = Gauge::default();
@@ -104,6 +106,11 @@ impl Metrics {
             "strata_install_snapshot_sends",
             "InstallSnapshot RPC attempts",
             snapshot_sends.clone(),
+        );
+        registry.register(
+            "strata_snapshot_heartbeats",
+            "Raft heartbeats queued while snapshot transfers are in flight",
+            snapshot_heartbeats.clone(),
         );
         registry.register(
             "strata_snapshot_ship_duration_seconds",
@@ -156,6 +163,7 @@ impl Metrics {
             log_bytes,
             snapshots,
             snapshot_sends,
+            snapshot_heartbeats,
             snapshot_ship_duration,
             snapshot_ship_max_seconds,
             snapshot_ship_max_bytes,
@@ -177,9 +185,11 @@ impl Metrics {
         let seconds = duration.as_secs_f64();
         self.snapshot_ship_duration.observe(seconds);
         self.snapshot_ship_max_seconds
-            .set(self.snapshot_ship_max_seconds.get().max(seconds));
+            .inner()
+            .fetch_max(seconds.to_bits(), Ordering::Relaxed);
         self.snapshot_ship_max_bytes
-            .set(self.snapshot_ship_max_bytes.get().max(bytes as i64));
+            .inner()
+            .fetch_max(bytes as i64, Ordering::Relaxed);
     }
 
     pub fn encode(&self) -> String {

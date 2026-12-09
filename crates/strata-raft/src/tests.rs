@@ -306,6 +306,57 @@ fn snapshot_is_written_and_reloaded() {
 }
 
 #[test]
+fn follower_one_batch_behind_checkpoint_uses_retained_entries() {
+    let mut leader = elected_leader();
+    let now = leader.election_deadline;
+    leader
+        .step(
+            now,
+            Input::Propose(vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()]),
+        )
+        .unwrap();
+    leader
+        .step(now, message(2, append_response(1, true, 4)))
+        .unwrap();
+    leader
+        .step(now, message(3, append_response(1, true, 2)))
+        .unwrap();
+    leader
+        .step(
+            now,
+            Input::Snapshot {
+                index: 4,
+                data: b"state@4".to_vec(),
+            },
+        )
+        .unwrap();
+    let output = leader
+        .step(now, message(3, append_response(1, false, 2)))
+        .unwrap();
+    let [
+        Output::Send {
+            to: 3,
+            message:
+                RaftMessage {
+                    message: Some(Message::AppendEntries(append)),
+                },
+        },
+    ] = output.as_slice()
+    else {
+        panic!("expected retained entries");
+    };
+    assert_eq!((append.prev_log_index, append.prev_log_term), (2, 1));
+    assert_eq!(
+        append
+            .entries
+            .iter()
+            .map(|e| e.data.as_slice())
+            .collect::<Vec<_>>(),
+        [b"b", b"c"]
+    );
+}
+
+#[test]
 fn lagging_follower_receives_install_snapshot() {
     let mut leader = elected_leader();
     let now = leader.election_deadline;

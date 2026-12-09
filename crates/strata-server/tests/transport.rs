@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 use futures_util::StreamExt;
 use strata_core::Network;
 use strata_proto::v1::peer_server::{Peer, PeerServer};
-use strata_proto::v1::{Member, PeerAck, PeerMessage};
+use strata_proto::v1::{
+    Member, PeerAck, PeerMessage, SnapshotChunk, SnapshotHeader, SnapshotStatus,
+};
 use strata_server::{TcpNetwork, tcp_incoming};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -21,6 +23,20 @@ struct SlowPeer {
 
 #[tonic::async_trait]
 impl Peer for SlowPeer {
+    async fn probe_snapshot(
+        &self,
+        _: Request<SnapshotHeader>,
+    ) -> Result<Response<SnapshotStatus>, Status> {
+        Err(Status::unimplemented("send only"))
+    }
+
+    async fn transfer_snapshot(
+        &self,
+        _: Request<tonic::Streaming<SnapshotChunk>>,
+    ) -> Result<Response<PeerAck>, Status> {
+        Err(Status::unimplemented("send only"))
+    }
+
     async fn send(&self, _: Request<PeerMessage>) -> Result<Response<PeerAck>, Status> {
         tokio::time::sleep(self.delay).await;
         self.received.fetch_add(1, Ordering::SeqCst);

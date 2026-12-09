@@ -5,6 +5,7 @@ mod cluster;
 mod disk;
 mod metrics;
 mod node;
+mod snapshot;
 mod trace;
 mod transport;
 

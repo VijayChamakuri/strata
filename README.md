@@ -43,7 +43,7 @@ Status: M7: Linux benchmarks vs etcd and Redpanda, TLA+ spec, 1,000,000-seed run
 | `log-consume` (1 KiB, 1,000/s) | 381.6 rec/s (p50 165.50 / p99 374.53 ms) | — | 810.9 rec/s (p50 1.50 / p99 131.46 ms) |
 | `recovery` (20 leader kills, 16c) | 230.6 ms med (max 321.7 ms; 150–300 ms timeout) | 1,466.1 ms med (max 1,881.6 ms; 1,000 ms timeout) | — |
 
-Verification: 1,000,000 simulated seeds with 0 violations (999,990 ok, 10 `topics` checker-budget unknown verified linearizable; `results/m7/seeds-*.json`); 10,000 power-loss runs / 1,721,340 acknowledged writes with 0 lost (`results/m7/power-loss-0-9999.json`); TLA+ TLC checked 1,510,105 distinct states (10,132,723 generated) with 0 errors (`scripts/tlc.sh`). Strata loses to etcd on KV throughput and tail latency and to Redpanda on all log workloads (single Raft group and unchunked 4 MiB snapshots).
+Verification: 1,000,000 simulated seeds with 0 violations (999,990 ok, 10 `topics` checker-budget unknown verified linearizable; `results/m7/seeds-*.json`); 10,000 power-loss runs / 1,721,340 acknowledged writes with 0 lost (`results/m7/power-loss-0-9999.json`); TLA+ TLC checked 1,510,105 distinct states (10,132,723 generated) with 0 errors (`scripts/tlc.sh`). Strata loses to etcd on KV throughput and tail latency and to Redpanda on all log workloads on the M7 build.
 
 ## Quickstart
 
@@ -108,7 +108,7 @@ docker compose up -d
 
 ## Limits
 
-- `InstallSnapshot` is not chunked: partition data shipped to a lagging node must fit in one 4 MiB gRPC message.
+- Snapshot transfers require memory for a complete snapshot on both peers.
 - Compaction loads a whole partition into memory before rewriting closed segments.
 - `strata-log` alone cannot detect a missing middle segment; `strata-raft` refuses a gap on open.
 

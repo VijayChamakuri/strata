@@ -44,7 +44,7 @@ impl FsDisk {
         })
     }
 
-    fn file(&self, name: &str) -> io::Result<&File> {
+    pub(crate) fn file(&self, name: &str) -> io::Result<&File> {
         self.files
             .get(name)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, name.to_string()))

@@ -485,7 +485,7 @@ async fn real_sockets_pass_the_same_checks() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn node_restarted_on_the_same_ports_catches_up() {
+async fn restarted_follower_installs_snapshot_larger_than_four_mib() {
     let dir = tempfile::tempdir().unwrap();
     let mut slots = Vec::new();
     for id in 1..=3 {
@@ -512,22 +512,77 @@ async fn node_restarted_on_the_same_ports_catches_up() {
         nodes.push(start(slot, &peers).await);
     }
     let workload = Workload::new(slots.iter().map(|s| (s.id, s.client.to_string())).collect());
-    let stopped = wait_leader(&workload).await % 3;
+    let leader = wait_leader(&workload).await;
+    let addr = slots[leader as usize - 1].client.to_string();
+    let stopped = (leader % 3) as usize;
+    nodes.remove(stopped).stop().await.unwrap();
+    let term = status(&addr).await.unwrap().term;
     let clients = workload.spawn(1);
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    nodes.remove(stopped as usize).stop().await.unwrap();
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    nodes.push(start(&slots[stopped as usize], &peers).await);
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    workload.stop(clients).await;
-    let target = workload.leader().await.unwrap().commit;
-    eventually("the restarted node to catch up", async || {
-        status(&slots[stopped as usize].client.to_string())
+    let mut broker = broker_client(&addr).unwrap();
+    let created = broker
+        .create_topic(CreateTopic {
+            name: "large".into(),
+            partitions: 1,
+            compact: false,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(created.ok && created.error.is_empty());
+    for seq in 0..80u8 {
+        let reply = broker
+            .produce(Produce {
+                topic: "large".into(),
+                partition: Some(0),
+                key: vec![seq],
+                values: vec![vec![seq; 96 * 1024]],
+            })
             .await
-            .is_some_and(|s| s.applied >= target)
+            .unwrap()
+            .into_inner();
+        assert!(reply.ok && reply.error.is_empty());
+        assert_eq!(reply.offset, u64::from(seq));
+    }
+    let target = status(&addr).await.unwrap().applied;
+    eventually("a snapshot covering all acknowledged records", async || {
+        status(&addr)
+            .await
+            .is_some_and(|s| s.snapshot_index >= target)
     })
     .await;
+    nodes.push(start(&slots[stopped], &peers).await);
+    eventually(
+        "the restarted follower to install the snapshot",
+        async || {
+            status(&slots[stopped].client.to_string())
+                .await
+                .is_some_and(|s| s.snapshots_installed > 0 && s.applied >= target)
+        },
+    )
+    .await;
+    workload.stop(clients).await;
+    eventually("all three state machines to converge", async || {
+        workload.converged(&[1, 2, 3]).await
+    })
+    .await;
+    let finals = workload.final_reads().await;
+    assert_eq!(workload.check(), Outcome::Ok);
+    assert_eq!(
+        lost_acknowledged_writes(&workload.history.lock().unwrap(), &finals),
+        0
+    );
+    assert_eq!(status(&addr).await.unwrap().term, term);
     for node in nodes {
         node.stop().await.unwrap();
+    }
+    let disk = FsDisk::open(slots[stopped].dir.join("topics/large-0")).unwrap();
+    let partition = Log::open(disk, LogConfig::default()).unwrap();
+    let records = partition.read(0, usize::MAX).unwrap();
+    assert_eq!(records.len(), 80);
+    for (seq, (offset, payload)) in records.into_iter().enumerate() {
+        let record = TopicRecord::decode(payload.as_slice()).unwrap();
+        assert_eq!(offset, seq as u64);
+        assert_eq!(record.key, [seq as u8]);
+        assert_eq!(record.value, vec![seq as u8; 96 * 1024]);
     }
 }

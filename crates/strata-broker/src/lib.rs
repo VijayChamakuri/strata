@@ -94,6 +94,16 @@ impl<D: Disk> Machine<D> {
         &self.kv
     }
 
+    pub fn partition_logs(&self) -> impl Iterator<Item = (&str, usize, &Log<D>)> {
+        self.topics.iter().flat_map(|(name, topic)| {
+            topic
+                .partitions
+                .iter()
+                .enumerate()
+                .map(move |(i, p)| (name.as_str(), i, &p.log))
+        })
+    }
+
     pub fn apply(&mut self, index: u64, data: &[u8]) -> io::Result<Reply> {
         let command = Command::decode(data)?;
         let now = command.now_ms;
@@ -279,6 +289,7 @@ impl<D: Disk> Machine<D> {
 
     pub fn state(&self) -> Vec<u8> {
         MachineSnapshot {
+            includes_partition_records: false,
             kv: self.kv.snapshot(),
             topics: self
                 .topics
@@ -334,8 +345,12 @@ impl<D: Disk> Machine<D> {
         Ok(())
     }
 
-    pub fn ship(&self, snapshot: &[u8]) -> io::Result<Vec<u8>> {
-        let mut snapshot = MachineSnapshot::decode(snapshot)?;
+    pub fn ship(&self, data: &[u8]) -> io::Result<Vec<u8>> {
+        let mut snapshot = MachineSnapshot::decode(data)?;
+        if snapshot.includes_partition_records {
+            return Ok(data.to_vec());
+        }
+        snapshot.includes_partition_records = true;
         for topic in &mut snapshot.topics {
             let local = &self.topics[&topic.name].partitions;
             for (partition, state) in local.iter().zip(&mut topic.partitions) {
@@ -354,6 +369,9 @@ impl<D: Disk> Machine<D> {
             let mut partitions = Vec::new();
             for (p, state) in topic.partitions.into_iter().enumerate() {
                 let mut log = self.open_partition(&topic.name, p)?;
+                if snapshot.includes_partition_records {
+                    log.reset(0)?;
+                }
                 for record in state.records {
                     if record.offset >= log.next_offset() {
                         let stored = TopicRecord {
