@@ -29,7 +29,7 @@ flowchart LR
     api --> obs
 ```
 
-Status: M4: snapshots, membership change, read-index reads, real TCP and gRPC transport.
+Status: M5: partitioned topics, consumer groups, group commit, compaction.
 
 ## Quickstart
 
@@ -52,7 +52,12 @@ STRATA_NODE_ID=2 STRATA_CLIENT_ADDR=127.0.0.1:7102 STRATA_DATA_DIR=./data/node-2
 STRATA_NODE_ID=3 STRATA_CLIENT_ADDR=127.0.0.1:7103 STRATA_DATA_DIR=./data/node-3 STRATA_PEERS=1=127.0.0.1:7111,2=127.0.0.1:7112,3=127.0.0.1:7113 cargo run -p strata-server -- serve
 cargo run -p strata-server -- kv put 127.0.0.1:7101 color blue
 cargo run -p strata-server -- kv get 127.0.0.1:7101 color
+cargo run -p strata-server -- topic create 127.0.0.1:7101 orders 3 delete
+cargo run -p strata-server -- produce 127.0.0.1:7101 orders user-7 hello
+cargo run -p strata-server -- consume 127.0.0.1:7101 billing orders
 ```
+
+`produce` prints the partition and offset. `consume` joins group `billing`, prints every record the group has not committed yet as `partition offset key value`, commits and leaves. A topic created with `compact` keeps only the newest record per key in closed segments.
 
 A node that is not the leader answers with the leader's id; send the command to that node's client port (`710N`). `strata members ADDR ID=PEER_ADDR,...` changes the voters.
 
@@ -64,7 +69,9 @@ Seed 17131 is a real bug the simulator found in M4: a joining node snapshotted a
 cargo run -p strata-sim --release --example run_seeds -- --profile membership --from 17131 --count 1 --millis 10000 --out /tmp/strata-replay.json
 ```
 
-`serve` reads `STRATA_NODE_ID` (default 1), `STRATA_CLIENT_ADDR` (default 127.0.0.1:7101), `STRATA_DATA_DIR` (default ./data/node-1), `STRATA_FSYNC` (always or never, default always), and for cluster mode `STRATA_PEERS` and `STRATA_PEER_ADDR`; without `STRATA_PEERS` it runs the single-node log. See `.env.example`.
+M5's real finds are in [seeds/m5](seeds/m5): a torn group-commit batch (`faults` seed 87), a reopened partition log that skipped a sync (`topics` seed 2), and a malformed AppendEntries found by the `raft_step` fuzzer.
+
+`serve` reads `STRATA_NODE_ID` (default 1), `STRATA_CLIENT_ADDR` (default 127.0.0.1:7101), `STRATA_DATA_DIR` (default ./data/node-1), `STRATA_FSYNC` (always or never, default always), and for cluster mode `STRATA_PEERS`, `STRATA_PEER_ADDR` and `STRATA_GROUP_COMMIT` (on or off, default on); without `STRATA_PEERS` it runs the single-node log. See `.env.example`.
 
 ## Docs
 
