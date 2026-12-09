@@ -55,6 +55,17 @@ async fn eventually(what: &str, mut check: impl AsyncFnMut() -> bool) {
     }
 }
 
+async fn wait_leader(workload: &Workload) -> NodeId {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Some(leader) = workload.leader().await {
+            return leader.node_id;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for a leader");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 fn members(slots: &[Slot], ids: &[NodeId]) -> Vec<Member> {
     ids.iter()
         .map(|&id| Member {
@@ -369,14 +380,13 @@ async fn real_sockets_pass_the_same_checks() {
     let addrs: BTreeMap<NodeId, String> =
         slots.iter().map(|s| (s.id, s.client.to_string())).collect();
     let workload = Workload::new(addrs.clone());
-    eventually("a leader", async || workload.leader().await.is_some()).await;
+    let mut leader = wait_leader(&workload).await;
     let topic = Topic::new(addrs);
     let create = Op::CreateTopic(CreateTopic {
         name: "t".to_string(),
         partitions: PARTITIONS,
         compact: false,
     });
-    let mut leader = workload.leader().await.unwrap().node_id;
     let created = topic.request(&mut leader, create).await.unwrap();
     assert_eq!(created.error, "");
     let clients = workload.spawn(3);
@@ -502,10 +512,9 @@ async fn node_restarted_on_the_same_ports_catches_up() {
         nodes.push(start(slot, &peers).await);
     }
     let workload = Workload::new(slots.iter().map(|s| (s.id, s.client.to_string())).collect());
-    eventually("a leader", async || workload.leader().await.is_some()).await;
+    let stopped = wait_leader(&workload).await % 3;
     let clients = workload.spawn(1);
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let stopped = workload.leader().await.unwrap().node_id % 3;
     nodes.remove(stopped as usize).stop().await.unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
     nodes.push(start(&slots[stopped as usize], &peers).await);
