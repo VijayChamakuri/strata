@@ -226,14 +226,14 @@ Four `i4i.xlarge` instances (3 servers + 1 client; Intel Xeon 8375C, 4 vCPU, 32 
 
 | workload | clients / rate | system | records in 60 s | rec/s | p50 (ms) | p99 (ms) | p999 (ms) | errors (`errors_by_kind`) | JSON |
 |----------|---------------:|--------|----------------:|------:|---------:|---------:|----------:|---------------------------|------|
-| `log-produce` | 1 | Strata | 69,049 | 1,150.8 | 0.74 | 0.92 | 15.92 | 854 (`strata:NotLeader`: 854) | [results/m7/strata-log-produce-c1.json](results/m7/strata-log-produce-c1.json) |
-| `log-produce` | 1 | Redpanda `v26.3.1` | 145,387 | 2,423.1 | 0.28 | 2.67 | 3.33 | 0 | [results/m7/redpanda-log-produce-c1.json](results/m7/redpanda-log-produce-c1.json) |
-| `log-produce` | 16 | Strata | 3,584 | 59.7 | 268.29 | 280.32 | 283.39 | 0 | [results/m7/strata-log-produce-c16.json](results/m7/strata-log-produce-c16.json) |
-| `log-produce` | 16 | Redpanda `v26.3.1` | 1,106,081 | 18,434.7 | 0.84 | 1.26 | 3.38 | 0 | [results/m7/redpanda-log-produce-c16.json](results/m7/redpanda-log-produce-c16.json) |
-| `log-produce` | 64 | Strata | 27,648 | 460.8 | 149.38 | 203.39 | 208.51 | 0 | [results/m7/strata-log-produce-c64.json](results/m7/strata-log-produce-c64.json) |
-| `log-produce` | 64 | Redpanda `v26.3.1` | 3,007,781 | 50,129.7 | 1.22 | 3.18 | 3.99 | 0 | [results/m7/redpanda-log-produce-c64.json](results/m7/redpanda-log-produce-c64.json) |
-| `log-consume` | 1,000/s | Strata | 22,898 | 381.6 | 165.50 | 374.53 | 381.69 | 0 prod / 0 cons | [results/m7/strata-log-consume.json](results/m7/strata-log-consume.json) |
-| `log-consume` | 1,000/s | Redpanda `v26.3.1` | 48,655 | 810.9 | 1.50 | 131.46 | 358.65 | 3,424 prod (`produce:kafka:connect_error`: 3,424) / 0 cons | [results/m7/redpanda-log-consume.json](results/m7/redpanda-log-consume.json) |
+| `log-produce` | 1 | Strata | 69,049 | 1,150.8 | 0.74 | 0.92 | 15.92 | 854 (`strata:NotLeader`: 854) | [results/m7/pre-m8/strata-log-produce-c1.json](results/m7/pre-m8/strata-log-produce-c1.json) |
+| `log-produce` | 1 | Redpanda `v26.3.1` | 145,387 | 2,423.1 | 0.28 | 2.67 | 3.33 | 0 | [results/m7/pre-m8/redpanda-log-produce-c1.json](results/m7/pre-m8/redpanda-log-produce-c1.json) |
+| `log-produce` | 16 | Strata | 3,584 | 59.7 | 268.29 | 280.32 | 283.39 | 0 | [results/m7/pre-m8/strata-log-produce-c16.json](results/m7/pre-m8/strata-log-produce-c16.json) |
+| `log-produce` | 16 | Redpanda `v26.3.1` | 1,106,081 | 18,434.7 | 0.84 | 1.26 | 3.38 | 0 | [results/m7/pre-m8/redpanda-log-produce-c16.json](results/m7/pre-m8/redpanda-log-produce-c16.json) |
+| `log-produce` | 64 | Strata | 27,648 | 460.8 | 149.38 | 203.39 | 208.51 | 0 | [results/m7/pre-m8/strata-log-produce-c64.json](results/m7/pre-m8/strata-log-produce-c64.json) |
+| `log-produce` | 64 | Redpanda `v26.3.1` | 3,007,781 | 50,129.7 | 1.22 | 3.18 | 3.99 | 0 | [results/m7/pre-m8/redpanda-log-produce-c64.json](results/m7/pre-m8/redpanda-log-produce-c64.json) |
+| `log-consume` | 1,000/s | Strata | 22,898 | 381.6 | 165.50 | 374.53 | 381.69 | 0 prod / 0 cons | [results/m7/pre-m8/strata-log-consume.json](results/m7/pre-m8/strata-log-consume.json) |
+| `log-consume` | 1,000/s | Redpanda `v26.3.1` | 48,655 | 810.9 | 1.50 | 131.46 | 358.65 | 3,424 prod (`produce:kafka:connect_error`: 3,424) / 0 cons | [results/m7/pre-m8/redpanda-log-consume.json](results/m7/pre-m8/redpanda-log-consume.json) |
 
 #### Leader-kill recovery (`recovery`, 20 SIGKILLs under 16-client `kv-write` load, 256 B values)
 
@@ -257,7 +257,7 @@ Every workload ran on commit `1506fb7` against a freshly wiped `/data/<system>` 
 
 #### Before the fix
 
-After the 42 ms floor was removed, Strata log-produce with 16 clients fell from [2,315.5 rec/s](results/m7/pre-fix/strata-log-produce-c16.json) to [59.7 rec/s](results/m7/strata-log-produce-c16.json).
+After the 42 ms floor was removed, Strata log-produce with 16 clients fell from [2,315.5 rec/s](results/m7/pre-fix/strata-log-produce-c16.json) to [59.7 rec/s](results/m7/pre-m8/strata-log-produce-c16.json).
 
 The initial M7 Linux run hit a ~42 ms latency floor on Strata (`kv-read` c=16 p50 42.02 ms, ~42 ms p99/p999 across KV and log-produce) because `TcpIncoming::from(listener)` in `strata-server` left `TCP_NODELAY` unset on accepted client and peer sockets, colliding with Linux's 40 ms delayed ACK timer ([details](seeds/m7/nodelay-missing-on-accepted-sockets.md), fixed in `d34dfba`; local Mac development check before/after in [results/m7/nodelay-check-mac.json](results/m7/nodelay-check-mac.json)); etcd's 7,024.8 ms recovery median reflected the old sequential recovery probe hitting etcd's 7 s forwarding timeout rather than etcd recovery.
 
