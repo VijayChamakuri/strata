@@ -741,9 +741,6 @@ fn pinned_leader(max_pinned_entries: u64) -> (Raft<SimDisk>, u64) {
         .unwrap();
     assert_eq!(leader.pins, BTreeMap::from([(3, 4)]));
     assert_eq!(checkpoint(&mut leader, now, 4), 8);
-    leader
-        .step(now, message(3, append_response(1, true, 4)))
-        .unwrap();
     (leader, now)
 }
 
@@ -763,6 +760,9 @@ fn sent_to_3(outputs: &[Output]) -> &Message {
 #[test]
 fn pinned_follower_continues_from_the_log_until_it_catches_up() {
     let (mut leader, now) = pinned_leader(1_000_000);
+    leader
+        .step(now, message(3, append_response(1, true, 4)))
+        .unwrap();
     let outputs = leader.step(now + 100, Input::Tick).unwrap();
     let Message::AppendEntries(append) = sent_to_3(&outputs) else {
         panic!("expected entries after the pinned snapshot, got {outputs:?}");
@@ -782,17 +782,59 @@ fn pinned_follower_continues_from_the_log_until_it_catches_up() {
 }
 
 #[test]
-fn pin_is_dropped_when_the_follower_is_unreachable() {
+fn pin_outlasts_the_install_and_is_dropped_once_the_follower_is_silent_after_it() {
     let (mut leader, now) = pinned_leader(1_000_000);
-    let later = now + 10 * leader.config.election_max_ms + 1;
-    assert_eq!(checkpoint(&mut leader, later, 4), 12);
+    let silence = 10 * leader.config.election_max_ms + 1;
+    assert_eq!(checkpoint(&mut leader, now + silence, 4), 12);
+    assert_eq!(leader.pins, BTreeMap::from([(3, 4)]));
+    let installed = now + silence;
+    leader
+        .step(installed, message(3, append_response(1, true, 4)))
+        .unwrap();
+    assert_eq!(checkpoint(&mut leader, installed + silence, 4), 16);
     assert!(leader.pins.is_empty());
-    let outputs = leader.step(later, Input::Tick).unwrap();
+    let outputs = leader.step(installed + silence, Input::Tick).unwrap();
     let Message::InstallSnapshot(install) = sent_to_3(&outputs) else {
         panic!("expected a new snapshot, got {outputs:?}");
     };
-    assert_eq!(install.last_index, 12);
-    assert_eq!(leader.pins, BTreeMap::from([(3, 12)]));
+    assert_eq!(install.last_index, 16);
+}
+
+#[test]
+fn leader_re_elected_with_the_same_id_keeps_its_pins() {
+    let (mut leader, now) = pinned_leader(1_000_000);
+    for _ in 0..4 {
+        leader
+            .step(now, Input::Propose(vec![b"x".to_vec()]))
+            .unwrap();
+    }
+    leader
+        .step(now, message(2, append_response(1, true, 12)))
+        .unwrap();
+    leader
+        .step(now, message(2, append_response(2, false, 0)))
+        .unwrap();
+    assert!(!leader.is_leader());
+    leader
+        .step(
+            now,
+            Input::Snapshot {
+                index: 12,
+                data: Vec::new(),
+            },
+        )
+        .unwrap();
+    let deadline = leader.election_deadline;
+    leader.step(deadline, Input::Tick).unwrap();
+    leader
+        .step(deadline, message(2, vote_response(3, true)))
+        .unwrap();
+    assert!(leader.is_leader());
+    assert_eq!(leader.pins, BTreeMap::from([(3, 4)]));
+    leader
+        .step(deadline, append(4, 2, (12, 1), &[], 12))
+        .unwrap();
+    assert!(leader.pins.is_empty());
 }
 
 #[test]

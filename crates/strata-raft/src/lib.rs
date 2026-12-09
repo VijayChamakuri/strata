@@ -449,11 +449,10 @@ impl<D: Disk> Raft<D> {
         let membership = self.config_at(index).1.clone();
         self.terms.drain(..(index - self.snapshot_index) as usize);
         self.save_snapshot(index, term, membership, data)?;
-        let leader = self.role == Role::Leader;
         let heard_since = now.saturating_sub(10 * self.config.election_max_ms);
         self.pins.retain(|peer, pinned| {
-            leader
-                && self.heard_at.get(peer).is_some_and(|&at| at >= heard_since)
+            let installed = self.match_index.get(peer).is_some_and(|&m| m >= *pinned);
+            (!installed || self.heard_at.get(peer).is_some_and(|&at| at >= heard_since))
                 && index - *pinned <= self.config.max_pinned_entries
         });
         self.log
@@ -783,6 +782,7 @@ impl<D: Disk> Raft<D> {
     fn follow(&mut self, now: u64, leader: NodeId) {
         self.role = Role::Follower;
         self.leader = Some(leader);
+        self.pins.clear();
         self.leader_seen_at = Some(now);
         self.reset_election_deadline(now);
     }
