@@ -1,0 +1,39 @@
+{
+  "command": [
+    "scripts/e2e.sh",
+    "upgrade",
+    "--out",
+    "results/m6/rolling-upgrade-kind-mac.json"
+  ],
+  "git_sha": "44ec8610f1257929850dd7cb38a3ee3db57fc92d",
+  "git_dirty": false,
+  "image_digest": "sha256:bf70fd6a9d473f8b9f420312a99c7198e0a76bd9cf92c2e4ec9943019a9a075a",
+  "kind_version": "kind v0.33.0 go1.26.7 darwin/arm64",
+  "kubernetes_version": "v1.37.0",
+  "os": "darwin",
+  "arch": "arm64",
+  "cpu": "Apple M2",
+  "label": "Mac development check on kind",
+  "mode": "upgrade",
+  "scenarios": {
+    "upgrade": {
+      "failed_writes": 0,
+      "leader_elections": 1,
+      "linearizability": "Ok",
+      "lost_acknowledged_writes": 0,
+      "ops_completed": 976,
+      "ops_indeterminate": 0,
+      "recovery_ms": {
+        "max": 322.246333,
+        "median": 26.639917,
+        "min": 7.036833000000001,
+        "samples": [
+          7.036833000000001,
+          26.639917,
+          322.246333
+        ]
+      },
+      "terms_with_two_leaders": 0
+    }
+  }
+}
