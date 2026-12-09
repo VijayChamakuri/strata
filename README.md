@@ -85,7 +85,7 @@ Seed 17131 is a real bug the simulator found in M4: a joining node snapshotted a
 cargo run -p strata-raftlog-sim --release --example run_seeds -- --profile membership --from 17131 --count 1 --millis 10000 --out /tmp/strata-replay.json
 ```
 
-[Bugs the simulator found](docs/bugs-found.md) · [Break-it challenge](docs/challenge.md)
+[Bugs the simulator found](docs/bugs-found.md) · [Break-it challenge](docs/challenge.md) · [Public cluster status](http://18.119.114.200/) (read-only 3-node AWS cluster, retires 2027-02-07)
 
 `serve` reads `STRATA_NODE_ID` (default 1, or `auto` with `STRATA_POD_NAME`), `STRATA_CLIENT_ADDR` (default 127.0.0.1:7101), `STRATA_DATA_DIR` (default ./data/node-1), `STRATA_FSYNC` (always or never, default always), `STRATA_METRICS_ADDR` (default 127.0.0.1:9201-9203 by node id, or `off`), optional `OTEL_EXPORTER_OTLP_ENDPOINT` (off by default), and for cluster mode `STRATA_PEERS`, `STRATA_PEER_ADDR`, `STRATA_CLIENT_SERVICE`, `STRATA_GROUP_COMMIT` (on or off, default on) `STRATA_CATCH_UP_ENTRIES` (log entries the leader always keeps behind each snapshot, default 5000) and `STRATA_MAX_PINNED_ENTRIES` (most entries the leader keeps for a follower that is installing a snapshot, default 1000000); without `STRATA_PEERS` it runs the single-node log. See `.env.example`.
 
