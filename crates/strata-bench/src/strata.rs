@@ -7,6 +7,7 @@ use strata_proto::v1::cluster_client::ClusterClient;
 use strata_proto::v1::{CreateTopic, Fetch, GetRequest, Produce, PutRequest, StatusRequest};
 use tonic::transport::{Channel, Endpoint};
 
+use crate::report::grpc_error_kind;
 use crate::workload::{KvDriver, LogDriver};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -62,6 +63,7 @@ impl KvDriver for StrataDriver {
         value: Vec<u8>,
     ) -> Result<(), String> {
         let mut idx = self.leader.load(Ordering::Relaxed) % self.channels.len();
+        let mut last_err = "strata:NotLeader".to_string();
         for _ in 0..MAX_RETRIES {
             let mut client = ClusterClient::new(self.channels[idx].clone());
             let req = PutRequest {
@@ -77,14 +79,16 @@ impl KvDriver for StrataDriver {
                         self.leader.store(idx, Ordering::Relaxed);
                         return Ok(());
                     }
+                    last_err = "strata:NotLeader".to_string();
                     idx = self.update_leader(idx, inner.leader_hint);
                 }
-                Err(_) => {
+                Err(status) => {
+                    last_err = grpc_error_kind(&status);
                     idx = self.update_leader(idx, 0);
                 }
             }
         }
-        Err("strata put failed after retries".to_string())
+        Err(last_err)
     }
 
     async fn get(
@@ -94,6 +98,7 @@ impl KvDriver for StrataDriver {
         key: Vec<u8>,
     ) -> Result<Option<Vec<u8>>, String> {
         let mut idx = self.leader.load(Ordering::Relaxed) % self.channels.len();
+        let mut last_err = "strata:NotLeader".to_string();
         for _ in 0..MAX_RETRIES {
             let mut client = ClusterClient::new(self.channels[idx].clone());
             let req = GetRequest {
@@ -108,14 +113,16 @@ impl KvDriver for StrataDriver {
                         self.leader.store(idx, Ordering::Relaxed);
                         return Ok(inner.found.then_some(inner.value));
                     }
+                    last_err = "strata:NotLeader".to_string();
                     idx = self.update_leader(idx, inner.leader_hint);
                 }
-                Err(_) => {
+                Err(status) => {
+                    last_err = grpc_error_kind(&status);
                     idx = self.update_leader(idx, 0);
                 }
             }
         }
-        Err("strata get failed after retries".to_string())
+        Err(last_err)
     }
 
     async fn leader_endpoint(&self) -> Result<String, String> {
@@ -164,6 +171,7 @@ impl KvDriver for StrataDriver {
 impl LogDriver for StrataDriver {
     async fn create_topic(&self, topic: &str, partitions: u32) -> Result<(), String> {
         let mut idx = self.leader.load(Ordering::Relaxed) % self.channels.len();
+        let mut last_err = "strata:NotLeader".to_string();
         for _ in 0..MAX_RETRIES {
             let mut client = BrokerClient::new(self.channels[idx].clone());
             let req = CreateTopic {
@@ -179,14 +187,18 @@ impl LogDriver for StrataDriver {
                             self.leader.store(idx, Ordering::Relaxed);
                             return Ok(());
                         }
-                        return Err(inner.error);
+                        return Err(format!("strata:{}", inner.error));
                     }
+                    last_err = "strata:NotLeader".to_string();
                     idx = self.update_leader(idx, inner.leader_hint);
                 }
-                Err(_) => idx = self.update_leader(idx, 0),
+                Err(status) => {
+                    last_err = grpc_error_kind(&status);
+                    idx = self.update_leader(idx, 0);
+                }
             }
         }
-        Err("strata create_topic failed after retries".to_string())
+        Err(last_err)
     }
 
     async fn produce(
@@ -197,6 +209,7 @@ impl LogDriver for StrataDriver {
         value: Vec<u8>,
     ) -> Result<u64, String> {
         let mut idx = self.leader.load(Ordering::Relaxed) % self.channels.len();
+        let mut last_err = "strata:NotLeader".to_string();
         for _ in 0..MAX_RETRIES {
             let mut client = BrokerClient::new(self.channels[idx].clone());
             let req = Produce {
@@ -213,14 +226,18 @@ impl LogDriver for StrataDriver {
                         return Ok(inner.offset);
                     }
                     if !inner.error.is_empty() {
-                        return Err(inner.error);
+                        return Err(format!("strata:{}", inner.error));
                     }
+                    last_err = "strata:NotLeader".to_string();
                     idx = self.update_leader(idx, inner.leader_hint);
                 }
-                Err(_) => idx = self.update_leader(idx, 0),
+                Err(status) => {
+                    last_err = grpc_error_kind(&status);
+                    idx = self.update_leader(idx, 0);
+                }
             }
         }
-        Err("strata produce failed after retries".to_string())
+        Err(last_err)
     }
 
     async fn fetch(
@@ -231,6 +248,7 @@ impl LogDriver for StrataDriver {
         max: u32,
     ) -> Result<Vec<(u64, Vec<u8>)>, String> {
         let mut idx = self.leader.load(Ordering::Relaxed) % self.channels.len();
+        let mut last_err = "strata:NotLeader".to_string();
         for _ in 0..MAX_RETRIES {
             let mut client = BrokerClient::new(self.channels[idx].clone());
             let req = Fetch {
@@ -251,13 +269,17 @@ impl LogDriver for StrataDriver {
                             .collect());
                     }
                     if !inner.error.is_empty() {
-                        return Err(inner.error);
+                        return Err(format!("strata:{}", inner.error));
                     }
+                    last_err = "strata:NotLeader".to_string();
                     idx = self.update_leader(idx, inner.leader_hint);
                 }
-                Err(_) => idx = self.update_leader(idx, 0),
+                Err(status) => {
+                    last_err = grpc_error_kind(&status);
+                    idx = self.update_leader(idx, 0);
+                }
             }
         }
-        Err("strata fetch failed after retries".to_string())
+        Err(last_err)
     }
 }

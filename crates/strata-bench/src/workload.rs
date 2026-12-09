@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -70,6 +70,7 @@ pub trait LogDriver: Clone + Send + Sync + 'static {
 pub struct ThroughputResult {
     pub ops: u64,
     pub errors: u64,
+    pub errors_by_kind: BTreeMap<String, u64>,
     pub ops_per_s: f64,
     pub latency_ms: LatencyMs,
 }
@@ -81,6 +82,7 @@ pub struct ConsumeResult {
     pub consumed: u64,
     pub produce_errors: u64,
     pub consume_errors: u64,
+    pub errors_by_kind: BTreeMap<String, u64>,
     pub records_per_s: f64,
     pub latency_ms: LatencyMs,
 }
@@ -90,6 +92,7 @@ pub struct RecoveryResult {
     pub kills: u64,
     pub background_ops: u64,
     pub background_errors: u64,
+    pub errors_by_kind: BTreeMap<String, u64>,
     pub recovery_ms: RecoveryMs,
 }
 
@@ -110,6 +113,7 @@ pub async fn run_kv_write<D: KvDriver>(
             let mut hist = new_histogram();
             let mut ops = 0u64;
             let mut errors = 0u64;
+            let mut error_kinds = BTreeMap::new();
             let mut op_id = 0u64;
             let client_id = worker as u64 + 1;
             let value = vec![b'v'; value_bytes];
@@ -126,11 +130,14 @@ pub async fn run_kv_write<D: KvDriver>(
                             let _ = hist.record(us);
                             ops += 1;
                         }
-                        Err(_) => errors += 1,
+                        Err(kind) => {
+                            errors += 1;
+                            *error_kinds.entry(kind).or_insert(0) += 1;
+                        }
                     }
                 }
             }
-            (hist, ops, errors)
+            (hist, ops, errors, error_kinds)
         }));
     }
     merge_throughput(tasks, measure).await
@@ -158,6 +165,7 @@ pub async fn run_kv_read<D: KvDriver>(
             let mut hist = new_histogram();
             let mut ops = 0u64;
             let mut errors = 0u64;
+            let mut error_kinds = BTreeMap::new();
             let mut op_id = 0u64;
             let client_id = worker as u64 + 1;
             while start.elapsed() < end {
@@ -173,11 +181,18 @@ pub async fn run_kv_read<D: KvDriver>(
                             let _ = hist.record(us);
                             ops += 1;
                         }
-                        Ok(None) | Err(_) => errors += 1,
+                        Ok(None) => {
+                            errors += 1;
+                            *error_kinds.entry("kv:not_found".to_string()).or_insert(0) += 1;
+                        }
+                        Err(kind) => {
+                            errors += 1;
+                            *error_kinds.entry(kind).or_insert(0) += 1;
+                        }
                     }
                 }
             }
-            (hist, ops, errors)
+            (hist, ops, errors, error_kinds)
         }));
     }
     Ok(merge_throughput(tasks, measure).await)
@@ -203,6 +218,7 @@ pub async fn run_log_produce<D: LogDriver>(
             let mut hist = new_histogram();
             let mut ops = 0u64;
             let mut errors = 0u64;
+            let mut error_kinds = BTreeMap::new();
             let mut seq = 0u64;
             let key = (worker as u64).to_le_bytes().to_vec();
             let value = vec![b'p'; value_bytes];
@@ -221,11 +237,14 @@ pub async fn run_log_produce<D: LogDriver>(
                             let _ = hist.record(us);
                             ops += 1;
                         }
-                        Err(_) => errors += 1,
+                        Err(kind) => {
+                            errors += 1;
+                            *error_kinds.entry(kind).or_insert(0) += 1;
+                        }
                     }
                 }
             }
-            (hist, ops, errors)
+            (hist, ops, errors, error_kinds)
         }));
     }
     Ok(merge_throughput(tasks, measure).await)
@@ -248,6 +267,8 @@ pub async fn run_log_consume<D: LogDriver>(
     let done = Arc::new(AtomicBool::new(false));
     let produced = Arc::new(AtomicU64::new(0));
     let produce_errors = Arc::new(AtomicU64::new(0));
+    let produce_error_kinds: Arc<Mutex<BTreeMap<String, u64>>> =
+        Arc::new(Mutex::new(BTreeMap::new()));
 
     let mut consumers = Vec::with_capacity(partitions as usize);
     for partition in 0..partitions {
@@ -260,6 +281,7 @@ pub async fn run_log_consume<D: LogDriver>(
             let mut hist = new_histogram();
             let mut consumed = 0u64;
             let mut errors = 0u64;
+            let mut error_kinds = BTreeMap::new();
             let mut drain_deadline: Option<Instant> = None;
             loop {
                 match driver.fetch(&topic, partition, offset, 128).await {
@@ -292,8 +314,9 @@ pub async fn run_log_consume<D: LogDriver>(
                         }
                         tokio::time::sleep(Duration::from_millis(1)).await;
                     }
-                    Err(_) => {
+                    Err(kind) => {
                         errors += 1;
+                        *error_kinds.entry(format!("consume:{kind}")).or_insert(0) += 1;
                         if done.load(Ordering::Acquire) {
                             break;
                         }
@@ -301,7 +324,7 @@ pub async fn run_log_consume<D: LogDriver>(
                     }
                 }
             }
-            (hist, consumed, errors)
+            (hist, consumed, errors, error_kinds)
         }));
     }
 
@@ -331,6 +354,7 @@ pub async fn run_log_consume<D: LogDriver>(
         let topic = topic.to_string();
         let produced = Arc::clone(&produced);
         let produce_errors = Arc::clone(&produce_errors);
+        let produce_error_kinds = Arc::clone(&produce_error_kinds);
         let inflight = Arc::clone(&inflight);
         producer_handles.push(tokio::spawn(async move {
             let _permit = permit;
@@ -343,10 +367,15 @@ pub async fn run_log_consume<D: LogDriver>(
                         produced.fetch_add(1, Ordering::Relaxed);
                     }
                 }
-                Err(_) => {
+                Err(kind) => {
                     inflight.lock().await.remove(&my_seq);
                     if measured {
                         produce_errors.fetch_add(1, Ordering::Relaxed);
+                        *produce_error_kinds
+                            .lock()
+                            .await
+                            .entry(format!("produce:{kind}"))
+                            .or_insert(0) += 1;
                     }
                 }
             }
@@ -365,11 +394,15 @@ pub async fn run_log_consume<D: LogDriver>(
     let mut total_hist = new_histogram();
     let mut total_consumed = 0u64;
     let mut total_consume_errors = 0u64;
+    let mut errors_by_kind = produce_error_kinds.lock().await.clone();
     for task in consumers {
-        let (hist, consumed, errors) = task.await.map_err(|e| e.to_string())?;
+        let (hist, consumed, errors, kinds) = task.await.map_err(|e| e.to_string())?;
         let _ = total_hist.add(&hist);
         total_consumed += consumed;
         total_consume_errors += errors;
+        for (kind, count) in kinds {
+            *errors_by_kind.entry(kind).or_insert(0) += count;
+        }
     }
     let measure_secs = measure.as_secs_f64().max(1e-6);
     Ok(ConsumeResult {
@@ -378,6 +411,7 @@ pub async fn run_log_consume<D: LogDriver>(
         consumed: total_consumed,
         produce_errors: produce_errors.load(Ordering::Relaxed),
         consume_errors: total_consume_errors,
+        errors_by_kind,
         records_per_s: total_consumed as f64 / measure_secs,
         latency_ms: LatencyMs::from_histogram(&total_hist),
     })
@@ -400,6 +434,7 @@ pub async fn run_recovery<D: KvDriver>(
             let mut rng = SplitMix64::new(0x57A7_C000 + worker as u64);
             let mut ops = 0u64;
             let mut errors = 0u64;
+            let mut error_kinds = BTreeMap::new();
             let mut op_id = 0u64;
             let client_id = worker as u64 + 1;
             let value = vec![b'k'; value_bytes];
@@ -408,13 +443,14 @@ pub async fn run_recovery<D: KvDriver>(
                 let key = format!("rec{:06}", rng.below(KEYSPACE)).into_bytes();
                 match driver.put(client_id, op_id, key, value.clone()).await {
                     Ok(()) => ops += 1,
-                    Err(_) => {
+                    Err(kind) => {
                         errors += 1;
+                        *error_kinds.entry(kind).or_insert(0) += 1;
                         tokio::time::sleep(Duration::from_millis(10)).await;
                     }
                 }
             }
-            (ops, errors)
+            (ops, errors, error_kinds)
         }));
     }
 
@@ -433,16 +469,21 @@ pub async fn run_recovery<D: KvDriver>(
     stop.store(true, Ordering::Relaxed);
     let mut bg_ops = 0u64;
     let mut bg_errors = 0u64;
+    let mut errors_by_kind = BTreeMap::new();
     for handle in bg {
-        let (ops, errors) = handle.await.map_err(|e| e.to_string())?;
+        let (ops, errors, kinds) = handle.await.map_err(|e| e.to_string())?;
         bg_ops += ops;
         bg_errors += errors;
+        for (kind, count) in kinds {
+            *errors_by_kind.entry(kind).or_insert(0) += count;
+        }
     }
 
     Ok(RecoveryResult {
         kills,
         background_ops: bg_ops,
         background_errors: bg_errors,
+        errors_by_kind,
         recovery_ms: RecoveryMs::from_samples(samples),
     })
 }
@@ -502,24 +543,36 @@ async fn run_hook(template: &str, endpoint: &str) -> Result<(), String> {
     Ok(())
 }
 
+type WorkerOutput = (
+    hdrhistogram::Histogram<u64>,
+    u64,
+    u64,
+    BTreeMap<String, u64>,
+);
+
 async fn merge_throughput(
-    tasks: Vec<tokio::task::JoinHandle<(hdrhistogram::Histogram<u64>, u64, u64)>>,
+    tasks: Vec<tokio::task::JoinHandle<WorkerOutput>>,
     measure: Duration,
 ) -> ThroughputResult {
     let mut total_hist = new_histogram();
     let mut total_ops = 0u64;
     let mut total_errors = 0u64;
+    let mut errors_by_kind = BTreeMap::new();
     for task in tasks {
-        if let Ok((hist, ops, errors)) = task.await {
+        if let Ok((hist, ops, errors, kinds)) = task.await {
             let _ = total_hist.add(&hist);
             total_ops += ops;
             total_errors += errors;
+            for (kind, count) in kinds {
+                *errors_by_kind.entry(kind).or_insert(0) += count;
+            }
         }
     }
     let measure_secs = measure.as_secs_f64().max(1e-6);
     ThroughputResult {
         ops: total_ops,
         errors: total_errors,
+        errors_by_kind,
         ops_per_s: total_ops as f64 / measure_secs,
         latency_ms: LatencyMs::from_histogram(&total_hist),
     }

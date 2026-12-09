@@ -71,6 +71,17 @@ pub fn new_histogram() -> Histogram<u64> {
     Histogram::new_with_bounds(1, 60_000_000, 3).expect("valid histogram bounds")
 }
 
+pub fn grpc_error_kind(status: &tonic::Status) -> String {
+    let msg = status.message().to_ascii_lowercase();
+    if status.code() == tonic::Code::DeadlineExceeded
+        || msg.contains("timeout")
+        || msg.contains("timed out")
+    {
+        return "timeout".to_string();
+    }
+    format!("grpc:{:?}", status.code())
+}
+
 fn command_output(program: &str, args: &[&str]) -> Option<String> {
     let out = Command::new(program).args(args).output().ok()?;
     if !out.status.success() {

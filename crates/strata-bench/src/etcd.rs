@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use tonic::transport::{Channel, Endpoint};
 
+use crate::report::grpc_error_kind;
 use crate::workload::KvDriver;
 
 pub mod mvccpb {
@@ -60,7 +61,7 @@ impl KvDriver for EtcdDriver {
     ) -> Result<(), String> {
         let start = self.cursor.fetch_add(1, Ordering::Relaxed);
         let len = self.channels.len();
-        let mut last_err = String::new();
+        let mut last_err = "grpc:Unavailable".to_string();
         for offset in 0..len {
             let idx = (start + offset) % len;
             let mut client = KvClient::new(self.channels[idx].clone());
@@ -71,10 +72,10 @@ impl KvDriver for EtcdDriver {
             };
             match client.put(req).await {
                 Ok(_) => return Ok(()),
-                Err(err) => last_err = err.to_string(),
+                Err(status) => last_err = grpc_error_kind(&status),
             }
         }
-        Err(format!("etcd put failed: {last_err}"))
+        Err(last_err)
     }
 
     async fn get(
@@ -85,7 +86,7 @@ impl KvDriver for EtcdDriver {
     ) -> Result<Option<Vec<u8>>, String> {
         let start = self.cursor.fetch_add(1, Ordering::Relaxed);
         let len = self.channels.len();
-        let mut last_err = String::new();
+        let mut last_err = "grpc:Unavailable".to_string();
         for offset in 0..len {
             let idx = (start + offset) % len;
             let mut client = KvClient::new(self.channels[idx].clone());
@@ -98,10 +99,10 @@ impl KvDriver for EtcdDriver {
                 Ok(resp) => {
                     return Ok(resp.into_inner().kvs.into_iter().next().map(|kv| kv.value));
                 }
-                Err(err) => last_err = err.to_string(),
+                Err(status) => last_err = grpc_error_kind(&status),
             }
         }
-        Err(format!("etcd get failed: {last_err}"))
+        Err(last_err)
     }
 
     async fn leader_endpoint(&self) -> Result<String, String> {

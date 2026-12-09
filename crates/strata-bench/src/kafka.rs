@@ -32,8 +32,8 @@ impl BrokerConn {
     async fn connect(addr: &str) -> Result<Self, String> {
         let stream = timeout(IO_TIMEOUT, TcpStream::connect(addr))
             .await
-            .map_err(|_| format!("connect timeout to {addr}"))?
-            .map_err(|e| format!("connect {addr}: {e}"))?;
+            .map_err(|_| "timeout".to_string())?
+            .map_err(|_| "kafka:connect_error".to_string())?;
         let _ = stream.set_nodelay(true);
         Ok(Self { stream, corr_id: 0 })
     }
@@ -58,28 +58,26 @@ impl BrokerConn {
 
         timeout(IO_TIMEOUT, self.stream.write_all(&frame))
             .await
-            .map_err(|_| "kafka write timeout".to_string())?
-            .map_err(|e| format!("kafka write: {e}"))?;
+            .map_err(|_| "timeout".to_string())?
+            .map_err(|_| "kafka:io_error".to_string())?;
 
         let mut len_buf = [0u8; 4];
         timeout(IO_TIMEOUT, self.stream.read_exact(&mut len_buf))
             .await
-            .map_err(|_| "kafka read length timeout".to_string())?
-            .map_err(|e| format!("kafka read length: {e}"))?;
+            .map_err(|_| "timeout".to_string())?
+            .map_err(|_| "kafka:io_error".to_string())?;
         let resp_len = i32::from_be_bytes(len_buf);
         if resp_len < 4 {
-            return Err(format!("invalid kafka response length {resp_len}"));
+            return Err("kafka:protocol_error".to_string());
         }
         let mut resp = BytesMut::zeroed(resp_len as usize);
         timeout(IO_TIMEOUT, self.stream.read_exact(&mut resp))
             .await
-            .map_err(|_| "kafka read body timeout".to_string())?
-            .map_err(|e| format!("kafka read body: {e}"))?;
+            .map_err(|_| "timeout".to_string())?
+            .map_err(|_| "kafka:io_error".to_string())?;
         let resp_cid = resp.get_i32();
         if resp_cid != cid {
-            return Err(format!(
-                "correlation id mismatch: got {resp_cid}, expected {cid}"
-            ));
+            return Err("kafka:protocol_error".to_string());
         }
         Ok(resp)
     }
@@ -147,7 +145,11 @@ impl KafkaDriver {
                 Err(e) => last_err = e,
             }
         }
-        Err(format!("kafka metadata failed: {last_err}"))
+        Err(if last_err.is_empty() {
+            "kafka:metadata_error".to_string()
+        } else {
+            last_err
+        })
     }
 
     async fn leader_broker(&self, topic: &str, partition: u32) -> Result<(i32, String), String> {
@@ -164,11 +166,11 @@ impl KafkaDriver {
         let id = *guard
             .leaders
             .get(&(topic.to_string(), partition))
-            .ok_or_else(|| format!("no leader for {topic}/{partition}"))?;
+            .ok_or_else(|| "kafka:no_leader".to_string())?;
         let addr = guard
             .brokers
             .get(&id)
-            .ok_or_else(|| format!("unknown broker id {id}"))?
+            .ok_or_else(|| "kafka:no_leader".to_string())?
             .clone();
         Ok((id, addr))
     }
@@ -302,7 +304,7 @@ impl LogDriver for KafkaDriver {
                         tokio::time::sleep(Duration::from_millis(25)).await;
                         continue;
                     }
-                    return Err(format!("kafka produce error code {err_code}"));
+                    return Err(format!("kafka:code_{err_code}"));
                 }
                 Err(err) => {
                     if attempt == 3 {
@@ -312,7 +314,7 @@ impl LogDriver for KafkaDriver {
                 }
             }
         }
-        Err("kafka produce exhausted retries".to_string())
+        Err("kafka:retries_exhausted".to_string())
     }
 
     async fn fetch(
@@ -370,13 +372,13 @@ impl LogDriver for KafkaDriver {
                             tokio::time::sleep(Duration::from_millis(25)).await;
                             continue;
                         }
-                        return Err(format!("kafka fetch error code {err_code}"));
+                        return Err(format!("kafka:code_{err_code}"));
                     }
                     if rec_len <= 0 {
                         return Ok(Vec::new());
                     }
                     if resp.remaining() < rec_len as usize {
-                        return Err("truncated fetch records".to_string());
+                        return Err("kafka:protocol_error".to_string());
                     }
                     let data = resp.split_to(rec_len as usize);
                     return decode_record_batches(&data, offset, max as usize);
@@ -389,7 +391,7 @@ impl LogDriver for KafkaDriver {
                 }
             }
         }
-        Err("kafka fetch exhausted retries".to_string())
+        Err("kafka:retries_exhausted".to_string())
     }
 }
 

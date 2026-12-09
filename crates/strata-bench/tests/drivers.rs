@@ -14,6 +14,7 @@ use strata_bench::etcd::mvccpb::KeyValue;
 use strata_bench::kafka::{
     KafkaDriver, decode_record_batches, encode_record_batch, put_string, put_varint, read_varint,
 };
+use strata_bench::report::grpc_error_kind;
 use strata_bench::strata::StrataDriver;
 use strata_bench::workload::{
     KvDriver, LogDriver, run_kv_read, run_kv_write, run_log_consume, run_log_produce, run_recovery,
@@ -513,6 +514,64 @@ async fn kafka_driver_runs_produce_and_consume_against_fake_broker() {
     assert!(cons.produced > 0);
     assert!(cons.consumed > 0);
     assert_eq!(cons.produce_errors, 0);
+    assert!(cons.errors_by_kind.is_empty());
 
     handle.abort();
+}
+
+#[derive(Clone)]
+struct FailingKv(&'static str);
+
+impl KvDriver for FailingKv {
+    async fn put(&self, _: u64, _: u64, _: Vec<u8>, _: Vec<u8>) -> Result<(), String> {
+        Err(self.0.to_string())
+    }
+
+    async fn get(&self, _: u64, _: u64, _: Vec<u8>) -> Result<Option<Vec<u8>>, String> {
+        Err(self.0.to_string())
+    }
+
+    async fn leader_endpoint(&self) -> Result<String, String> {
+        Err(self.0.to_string())
+    }
+
+    async fn probe_put_excluding(
+        &self,
+        _: &str,
+        _: u64,
+        _: u64,
+        _: Vec<u8>,
+        _: Vec<u8>,
+    ) -> Result<(), String> {
+        Err(self.0.to_string())
+    }
+}
+
+#[tokio::test]
+async fn errors_by_kind_records_grpc_timeout_and_driver_kinds() {
+    assert_eq!(
+        grpc_error_kind(&Status::unavailable("down")),
+        "grpc:Unavailable"
+    );
+    assert_eq!(
+        grpc_error_kind(&Status::deadline_exceeded("slow")),
+        "timeout"
+    );
+    assert_eq!(
+        grpc_error_kind(&Status::cancelled("Timeout expired")),
+        "timeout"
+    );
+    let res = run_kv_write(
+        FailingKv("strata:NotLeader"),
+        2,
+        16,
+        Duration::from_millis(5),
+        Duration::from_millis(30),
+    )
+    .await;
+    assert!(res.errors > 0);
+    assert_eq!(
+        res.errors_by_kind.get("strata:NotLeader"),
+        Some(&res.errors)
+    );
 }
