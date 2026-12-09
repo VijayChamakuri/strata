@@ -34,6 +34,7 @@ struct FakeEtcd {
     store: Arc<Mutex<BTreeMap<Vec<u8>, Vec<u8>>>>,
     member_id: u64,
     leader_id: u64,
+    put_delay: Duration,
 }
 
 #[tonic::async_trait]
@@ -67,6 +68,9 @@ impl Kv for FakeEtcd {
     }
 
     async fn put(&self, request: Request<PutRequest>) -> Result<Response<PutResponse>, Status> {
+        if !self.put_delay.is_zero() {
+            tokio::time::sleep(self.put_delay).await;
+        }
         let req = request.into_inner();
         self.store.lock().unwrap().insert(req.key, req.value);
         Ok(Response::new(PutResponse {
@@ -209,11 +213,13 @@ async fn etcd_driver_runs_kv_workloads_and_leader_lookup_against_fake() {
         store: Arc::clone(&shared),
         member_id: 1,
         leader_id: 2,
+        put_delay: Duration::ZERO,
     };
     let svc2 = FakeEtcd {
         store: Arc::clone(&shared),
         member_id: 2,
         leader_id: 2,
+        put_delay: Duration::ZERO,
     };
     let h1 = tokio::spawn(async move {
         let _ = Server::builder()
@@ -523,6 +529,10 @@ async fn kafka_driver_runs_produce_and_consume_against_fake_broker() {
 struct FailingKv(&'static str);
 
 impl KvDriver for FailingKv {
+    fn endpoints(&self) -> &[String] {
+        &[]
+    }
+
     async fn put(&self, _: u64, _: u64, _: Vec<u8>, _: Vec<u8>) -> Result<(), String> {
         Err(self.0.to_string())
     }
@@ -535,15 +545,56 @@ impl KvDriver for FailingKv {
         Err(self.0.to_string())
     }
 
-    async fn probe_put_excluding(
+    async fn put_endpoint(
         &self,
         _: &str,
         _: u64,
         _: u64,
         _: Vec<u8>,
         _: Vec<u8>,
+        _: Duration,
     ) -> Result<(), String> {
         Err(self.0.to_string())
+    }
+}
+
+#[tokio::test]
+async fn recovery_probe_completes_fast_when_another_surviving_endpoint_hangs() {
+    let shared = Arc::new(Mutex::new(BTreeMap::new()));
+    let mut addrs = Vec::new();
+    let mut handles = Vec::new();
+    for (id, delay) in [
+        (1, Duration::ZERO),
+        (2, Duration::from_secs(5)),
+        (3, Duration::from_millis(20)),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        addrs.push(listener.local_addr().unwrap().to_string());
+        let svc = FakeEtcd {
+            store: Arc::clone(&shared),
+            member_id: id,
+            leader_id: 1,
+            put_delay: delay,
+        };
+        handles.push(tokio::spawn(async move {
+            let _ = Server::builder()
+                .add_service(KvServer::new(svc.clone()))
+                .add_service(MaintenanceServer::new(svc))
+                .serve_with_incoming(TcpIncoming::from(listener).with_nodelay(Some(true)))
+                .await;
+        }));
+    }
+    let driver = EtcdDriver::connect(addrs).unwrap();
+    let rec = run_recovery(driver, 1, 1, 64, "true {endpoint}", "true {endpoint}")
+        .await
+        .unwrap();
+    assert!(
+        rec.recovery_ms.max < 500.0,
+        "concurrent probe should not block on hanging peer: {:?}",
+        rec.recovery_ms
+    );
+    for h in handles {
+        h.abort();
     }
 }
 

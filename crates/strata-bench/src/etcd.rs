@@ -52,6 +52,10 @@ impl EtcdDriver {
 }
 
 impl KvDriver for EtcdDriver {
+    fn endpoints(&self) -> &[String] {
+        &self.endpoints
+    }
+
     async fn put(
         &self,
         _client_id: u64,
@@ -119,28 +123,29 @@ impl KvDriver for EtcdDriver {
         Err("no etcd leader found".to_string())
     }
 
-    async fn probe_put_excluding(
+    async fn put_endpoint(
         &self,
-        excluded: &str,
+        endpoint: &str,
         _client_id: u64,
         _op_id: u64,
         key: Vec<u8>,
         value: Vec<u8>,
+        limit: Duration,
     ) -> Result<(), String> {
-        for (idx, addr) in self.endpoints.iter().enumerate() {
-            if addr == excluded {
-                continue;
-            }
-            let mut client = KvClient::new(self.channels[idx].clone());
-            let req = PutRequest {
-                key: key.clone(),
-                value: value.clone(),
-                ..PutRequest::default()
-            };
-            if client.put(req).await.is_ok() {
-                return Ok(());
-            }
+        let Some(idx) = self.endpoints.iter().position(|addr| addr == endpoint) else {
+            return Err("etcd:UnknownEndpoint".to_string());
+        };
+        let mut client = KvClient::new(self.channels[idx].clone());
+        let mut req = tonic::Request::new(PutRequest {
+            key,
+            value,
+            ..PutRequest::default()
+        });
+        req.set_timeout(limit);
+        match tokio::time::timeout(limit, client.put(req)).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(status)) => Err(grpc_error_kind(&status)),
+            Err(_) => Err("timeout".to_string()),
         }
-        Err("no surviving etcd node accepted write".to_string())
     }
 }

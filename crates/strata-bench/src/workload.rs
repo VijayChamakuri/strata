@@ -13,8 +13,11 @@ use crate::report::{LatencyMs, RecoveryMs, new_histogram};
 
 const KEYSPACE: u64 = 10_000;
 const READ_KEYSPACE: u64 = 1_000;
+const PROBE_TIMEOUT: Duration = Duration::from_millis(200);
 
 pub trait KvDriver: Clone + Send + Sync + 'static {
+    fn endpoints(&self) -> &[String];
+
     fn put(
         &self,
         client_id: u64,
@@ -32,13 +35,14 @@ pub trait KvDriver: Clone + Send + Sync + 'static {
 
     fn leader_endpoint(&self) -> impl Future<Output = Result<String, String>> + Send;
 
-    fn probe_put_excluding(
+    fn put_endpoint(
         &self,
-        excluded: &str,
+        endpoint: &str,
         client_id: u64,
         op_id: u64,
         key: Vec<u8>,
         value: Vec<u8>,
+        timeout: Duration,
     ) -> impl Future<Output = Result<(), String>> + Send;
 }
 
@@ -506,23 +510,38 @@ async fn wait_for_first_write<D: KvDriver>(
     value_bytes: usize,
 ) -> Result<Instant, String> {
     let deadline = Instant::now() + Duration::from_secs(60);
+    let targets: Vec<String> = driver
+        .endpoints()
+        .iter()
+        .filter(|ep| ep.as_str() != killed)
+        .cloned()
+        .collect();
+    if targets.is_empty() {
+        return Err("no surviving endpoints to probe".to_string());
+    }
     let value = vec![b'w'; value_bytes];
     let mut attempt = 0u64;
     while Instant::now() < deadline {
         attempt += 1;
         let key = format!("probe-{round}").into_bytes();
-        if driver
-            .probe_put_excluding(
-                killed,
-                8_000_000,
-                round * 10_000 + attempt,
-                key,
-                value.clone(),
-            )
-            .await
-            .is_ok()
-        {
-            return Ok(Instant::now());
+        let mut set = tokio::task::JoinSet::new();
+        for (idx, ep) in targets.iter().enumerate() {
+            let driver = driver.clone();
+            let ep = ep.clone();
+            let key = key.clone();
+            let value = value.clone();
+            let op_id = round * 100_000 + attempt * 10 + idx as u64;
+            set.spawn(async move {
+                driver
+                    .put_endpoint(&ep, 8_000_000, op_id, key, value, PROBE_TIMEOUT)
+                    .await
+            });
+        }
+        while let Some(res) = set.join_next().await {
+            if matches!(res, Ok(Ok(()))) {
+                set.abort_all();
+                return Ok(Instant::now());
+            }
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }

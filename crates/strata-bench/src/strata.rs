@@ -55,6 +55,10 @@ impl StrataDriver {
 }
 
 impl KvDriver for StrataDriver {
+    fn endpoints(&self) -> &[String] {
+        &self.endpoints
+    }
+
     async fn put(
         &self,
         client_id: u64,
@@ -138,33 +142,35 @@ impl KvDriver for StrataDriver {
         Err("no strata leader found".to_string())
     }
 
-    async fn probe_put_excluding(
+    async fn put_endpoint(
         &self,
-        excluded: &str,
+        endpoint: &str,
         client_id: u64,
         op_id: u64,
         key: Vec<u8>,
         value: Vec<u8>,
+        limit: Duration,
     ) -> Result<(), String> {
-        for (idx, addr) in self.endpoints.iter().enumerate() {
-            if addr == excluded {
-                continue;
-            }
-            let mut client = ClusterClient::new(self.channels[idx].clone());
-            let req = PutRequest {
-                client_id,
-                op_id,
-                key: key.clone(),
-                value: value.clone(),
-            };
-            if let Ok(resp) = client.put(req).await
-                && resp.into_inner().ok
-            {
+        let Some(idx) = self.endpoints.iter().position(|addr| addr == endpoint) else {
+            return Err("strata:UnknownEndpoint".to_string());
+        };
+        let mut client = ClusterClient::new(self.channels[idx].clone());
+        let mut req = tonic::Request::new(PutRequest {
+            client_id,
+            op_id,
+            key,
+            value,
+        });
+        req.set_timeout(limit);
+        match tokio::time::timeout(limit, client.put(req)).await {
+            Ok(Ok(resp)) if resp.get_ref().ok => {
                 self.leader.store(idx, Ordering::Relaxed);
-                return Ok(());
+                Ok(())
             }
+            Ok(Ok(_)) => Err("strata:NotLeader".to_string()),
+            Ok(Err(status)) => Err(grpc_error_kind(&status)),
+            Err(_) => Err("timeout".to_string()),
         }
-        Err("no surviving strata leader accepted write".to_string())
     }
 }
 
