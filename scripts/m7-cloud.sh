@@ -169,7 +169,7 @@ run_ssh "$C_PUB" "chmod 600 /home/ubuntu/.ssh/m7_key"
 
 GIT_SHA=$(git -C "$ROOT" rev-parse HEAD)
 GIT_DIRTY=$([ -n "$(git -C "$ROOT" status --porcelain)" ] && echo "true" || echo "false")
-RUST_CHANNEL=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml","rb"))["toolchain"]["channel"])')
+RUST_CHANNEL=$(awk -F'"' '/^channel[[:space:]]*=/{print $2; exit}' "${ROOT}/rust-toolchain.toml")
 git -C "$ROOT" archive --format=tar.gz HEAD > "${TMPDIR_M7}/strata.tar.gz"
 scp "${SSH_OPTS[@]}" "${TMPDIR_M7}/strata.tar.gz" "ubuntu@${C_PUB}:/data/strata.tar.gz"
 
