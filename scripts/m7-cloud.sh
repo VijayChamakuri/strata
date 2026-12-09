@@ -317,7 +317,7 @@ REMOTE
 
 stop_service_pid() {
   local host="$1" svc="$2"
-  run_ssh "$host" "if [ -f /tmp/${svc}.pid ]; then sudo kill -9 \$(cat /tmp/${svc}.pid) 2>/dev/null || true; rm -f /tmp/${svc}.pid; fi"
+  run_ssh "$host" "if [ -f /tmp/${svc}.pid ]; then sudo kill -9 \$(cat /tmp/${svc}.pid) 2>/dev/null || true; sudo rm -f /tmp/${svc}.pid; fi"
 }
 
 run_ssh_script "$C_PUB" "$S1_PRIV" "$S2_PRIV" "$S3_PRIV" <<'REMOTE'
@@ -467,9 +467,9 @@ setup_etcd_node "$S3_PUB" 3 "$S3_PRIV"
 ETCD_SETTINGS='{"fsync":"default (per-commit)","reads":"linearizable (serializable=false)","nodes":3}'
 if need_file etcd-kv-write-c1.json || need_file etcd-kv-write-c16.json || need_file etcd-kv-write-c64.json || need_file etcd-kv-read-c16.json || need_file etcd-kv-read-c64.json; then
   reset_etcd
-  run_ssh_script "$C_PUB" "$ETCD_ENDPOINTS" "$ETCD_VERSION" "$GIT_SHA" "$GIT_DIRTY" "$ETCD_SETTINGS" "$INSTANCE_TYPE" "$AWS_REGION" "$DISK_DESC" "$WARMUP_S" "$MEASURE_S" "$RECOVERY_KILLS" <<'REMOTE'
+  run_ssh_script "$C_PUB" "$ETCD_ENDPOINTS" "$ETCD_VERSION" "$GIT_SHA" "$GIT_DIRTY" "$ETCD_SETTINGS" "$INSTANCE_TYPE" "$AWS_REGION" "$DISK_DESC" "$WARMUP_S" "$MEASURE_S" <<'REMOTE'
 set -euo pipefail
-EP="$1"; VER="$2"; SHA="$3"; DIRTY="$4"; CFG="$5"; ITYPE="$6"; REG="$7"; DISK="$8"; W="$9"; M="${10}"; KILLS="${11}"
+EP="$1"; VER="$2"; SHA="$3"; DIRTY="$4"; CFG="$5"; ITYPE="$6"; REG="$7"; DISK="$8"; W="$9"; M="${10}"
 export STRATA_GIT_SHA="$SHA" STRATA_GIT_DIRTY="$DIRTY"
 COMMON=(--system etcd --endpoints "$EP" --system-version "$VER" --fsync-setting "default (per-commit)" --settings "$CFG" --instance-type "$ITYPE" --region "$REG" --disk "$DISK" --warmup-s "$W" --measure-s "$M")
 for c in 1 16 64; do
@@ -506,10 +506,10 @@ scp "${SSH_OPTS[@]}" "ubuntu@${C_PUB}:/data/results/etcd-*.json" "${ROOT}/result
 
 echo "=== Phase 3/3: Redpanda ${REDPANDA_VERSION} ==="
 start_redpanda_node() {
-  local host="$1" id="$2" priv="$3"
-  run_ssh_script "$host" "$id" "$priv" "$S1_PRIV" "$S2_PRIV" "$S3_PRIV" <<'REMOTE'
+  local host="$1" priv="$2"
+  run_ssh_script "$host" "$priv" "$S1_PRIV" "$S2_PRIV" "$S3_PRIV" <<'REMOTE'
 set -euo pipefail
-ID="$1"; PRIV="$2"; S1="$3"; S2="$4"; S3="$5"
+PRIV="$1"; S1="$2"; S2="$3"; S3="$4"
 sudo rm -rf /data/redpanda
 sudo mkdir -p /data/redpanda
 sudo chown -R redpanda:redpanda /data/redpanda
@@ -527,9 +527,9 @@ sudo -u redpanda bash -c "nohup ${RP_BIN} --redpanda-cfg /etc/redpanda/redpanda.
 REMOTE
 }
 
-start_redpanda_node "$S1_PUB" 1 "$S1_PRIV"
-start_redpanda_node "$S2_PUB" 2 "$S2_PRIV"
-start_redpanda_node "$S3_PUB" 3 "$S3_PRIV"
+start_redpanda_node "$S1_PUB" "$S1_PRIV"
+start_redpanda_node "$S2_PUB" "$S2_PRIV"
+start_redpanda_node "$S3_PUB" "$S3_PRIV"
 
 RP_HEALTHY=0
 for _ in $(seq 1 60); do
