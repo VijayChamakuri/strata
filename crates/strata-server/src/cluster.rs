@@ -303,6 +303,7 @@ impl NodeLoop {
                     committed_membership_index: index,
                     state: self.machine.state(),
                     snapshots_installed: self.snapshots_installed,
+                    snapshots_sent: self.metrics.snapshot_sends.get(),
                 });
             }
         }

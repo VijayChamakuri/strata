@@ -3,6 +3,7 @@ use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use futures_util::stream::{self, StreamExt};
@@ -42,6 +43,7 @@ pub(crate) async fn transfer(
     mut install: InstallSnapshot,
     files: Arc<SnapshotFiles>,
     metrics: Arc<Metrics>,
+    wanted: Arc<AtomicBool>,
 ) {
     let metadata = std::mem::take(&mut install.data);
     let header = SnapshotHeader {
@@ -69,6 +71,10 @@ pub(crate) async fn transfer(
     else {
         return;
     };
+    // Raft may have switched this peer to log entries while the snapshot was built.
+    if !wanted.load(Ordering::Relaxed) {
+        return;
+    }
     metrics.snapshot_sends.inc();
     if legacy {
         let from = install.leader_id;

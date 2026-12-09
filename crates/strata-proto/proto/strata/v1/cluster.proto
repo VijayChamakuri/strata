@@ -87,4 +87,5 @@ message StatusResponse {
   uint64 committed_membership_index = 8;
   bytes state = 9;
   uint64 snapshots_installed = 10;
+  uint64 snapshots_sent = 11;
 }

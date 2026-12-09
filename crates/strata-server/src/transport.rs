@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -34,6 +35,7 @@ struct PeerLink {
     queue: Sender<Vec<u8>>,
     client: PeerClient<Channel>,
     transfer: Option<(Instant, JoinHandle<()>)>,
+    wanted: Arc<AtomicBool>,
 }
 
 impl Drop for PeerLink {
@@ -107,6 +109,7 @@ impl TcpNetwork {
                     queue: tx,
                     client,
                     transfer: None,
+                    wanted: Arc::default(),
                 },
             );
         }
@@ -123,6 +126,7 @@ impl TcpNetwork {
     ) {
         let runtime = self.runtime.clone();
         let Some(link) = self.link(to) else { return };
+        link.wanted.store(true, Ordering::Relaxed);
         let now = Instant::now();
         if let Some((last, task)) = &mut link.transfer {
             if now.duration_since(*last) < heartbeat {
@@ -141,9 +145,10 @@ impl TcpNetwork {
             }
         }
         let client = link.client.clone();
+        let wanted = link.wanted.clone();
         link.transfer = Some((
             now,
-            runtime.spawn(transfer(to, client, install, files, metrics)),
+            runtime.spawn(transfer(to, client, install, files, metrics, wanted)),
         ));
     }
 }
@@ -151,6 +156,7 @@ impl TcpNetwork {
 impl Network for TcpNetwork {
     fn send(&mut self, to: NodeId, payload: Vec<u8>) {
         if let Some(link) = self.link(to) {
+            link.wanted.store(false, Ordering::Relaxed);
             let _ = link.queue.try_send(payload);
         }
     }
@@ -243,5 +249,89 @@ impl PeerService {
             .snapshot
             .filter(|s| header.to == self.id && s.data.is_empty() && s.leader_id != 0)
             .ok_or_else(|| Status::invalid_argument("invalid snapshot header"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use strata_proto::v1::MachineSnapshot;
+    use strata_proto::v1::peer_server::PeerServer;
+    use tokio::sync::Notify;
+    use tonic::transport::Server;
+
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct Follower {
+        answer_probe: Arc<Notify>,
+        transfers: Arc<AtomicUsize>,
+    }
+
+    #[tonic::async_trait]
+    impl Peer for Follower {
+        async fn send(&self, _: Request<PeerMessage>) -> Result<Response<PeerAck>, Status> {
+            Ok(Response::new(PeerAck {}))
+        }
+
+        async fn probe_snapshot(
+            &self,
+            _: Request<SnapshotHeader>,
+        ) -> Result<Response<SnapshotStatus>, Status> {
+            self.answer_probe.notified().await;
+            Ok(Response::new(SnapshotStatus { needed: true }))
+        }
+
+        async fn transfer_snapshot(
+            &self,
+            _: Request<tonic::Streaming<SnapshotChunk>>,
+        ) -> Result<Response<PeerAck>, Status> {
+            self.transfers.fetch_add(1, Ordering::SeqCst);
+            Ok(Response::new(PeerAck {}))
+        }
+    }
+
+    #[tokio::test]
+    async fn transfer_is_dropped_once_raft_sends_the_follower_entries() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let follower = Follower::default();
+        let server = Server::builder().add_service(PeerServer::new(follower.clone()));
+        tokio::spawn(server.serve_with_incoming(tcp_incoming(listener)));
+        let (_inbound, receiver) = mpsc::channel();
+        let mut network = TcpNetwork::new(1, receiver, Handle::current());
+        network.learn(&[Member { id: 2, addr }]);
+        let install = InstallSnapshot {
+            term: 1,
+            leader_id: 1,
+            last_index: 5,
+            data: MachineSnapshot::default().encode_to_vec(),
+            ..InstallSnapshot::default()
+        };
+        let metrics = Arc::new(Metrics::new());
+        for entries_sent in [false, true] {
+            network.snapshot(
+                2,
+                install.clone(),
+                Arc::default(),
+                metrics.clone(),
+                Duration::ZERO,
+            );
+            if entries_sent {
+                network.send(2, Vec::new());
+            }
+            follower.answer_probe.notify_one();
+            while !network.outbound[&2]
+                .transfer
+                .as_ref()
+                .unwrap()
+                .1
+                .is_finished()
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        assert_eq!(follower.transfers.load(Ordering::SeqCst), 1);
     }
 }

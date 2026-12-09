@@ -638,13 +638,21 @@ async fn restarted_follower_catches_up_from_the_log_while_writes_continue() {
         },
     )
     .await;
-    let installed = status(&follower).await.unwrap().snapshots_installed;
     workload.stop(clients).await;
-    assert_eq!(installed, 1);
     eventually("all three state machines to converge", async || {
         workload.converged(&[1, 2, 3]).await
     })
     .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let mut sent = 0;
+    for slot in &slots {
+        sent += status(&slot.client.to_string())
+            .await
+            .unwrap()
+            .snapshots_sent;
+    }
+    let installed = status(&follower).await.unwrap().snapshots_installed;
+    assert_eq!((sent, installed), (1, 1));
     let finals = workload.final_reads().await;
     assert_eq!(workload.check(), Outcome::Ok);
     assert_eq!(
