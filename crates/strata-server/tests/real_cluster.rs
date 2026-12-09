@@ -383,12 +383,13 @@ fn partitions_on_disk(dir: &Path) -> BTreeMap<u32, Vec<TopicRecord>> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn real_sockets_pass_the_same_checks() {
+    let catch_up_entries = 50;
     let dir = tempfile::tempdir().unwrap();
     let slots = slots(dir.path(), 4).await;
     let peers = members(&slots, &[1, 2, 3]);
     let mut nodes: BTreeMap<NodeId, ClusterNode> = BTreeMap::new();
     for slot in &slots {
-        nodes.insert(slot.id, start(slot, &peers, 50).await);
+        nodes.insert(slot.id, start(slot, &peers, catch_up_entries).await);
     }
     let addrs: BTreeMap<NodeId, String> =
         slots.iter().map(|s| (s.id, s.client.to_string())).collect();
@@ -402,13 +403,27 @@ async fn real_sockets_pass_the_same_checks() {
     });
     let created = topic.request(&mut leader, create).await.unwrap();
     assert_eq!(created.error, "");
+    eventually(
+        "the initial voters to apply the topic creation",
+        async || workload.converged(&[1, 2, 3]).await,
+    )
+    .await;
+    nodes.remove(&3).unwrap().stop().await.unwrap();
+    let disk = FsDisk::open(&slots[2].dir).unwrap();
+    let stopped_at = Log::open(disk, LogConfig::default()).unwrap().next_offset();
     let clients = workload.spawn(3);
     let topic_tasks = topic.spawn();
-
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    nodes.remove(&3).unwrap().stop().await.unwrap();
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    nodes.insert(3, start(&slots[2], &peers, 50).await);
+    eventually(
+        "the leader to checkpoint past node 3's retained entries",
+        async || {
+            workload
+                .leader()
+                .await
+                .is_some_and(|s| s.snapshot_index.saturating_sub(catch_up_entries) > stopped_at)
+        },
+    )
+    .await;
+    nodes.insert(3, start(&slots[2], &peers, catch_up_entries).await);
     eventually("node 3 to install a snapshot", async || {
         status(&slots[2].client.to_string())
             .await
