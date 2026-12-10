@@ -13,15 +13,15 @@ docker pull ghcr.io/vijaychamakuri/strata:v0.1.0
 
 Three server nodes and one client in `us-east-2` on NVMe `ext4` with fsync on commit; each run measures 60 s after 10 s of warm-up. [Benchmarks](BENCHMARKS.md) · [Fairness](docs/design/benchmark-fairness.md)
 
-| workload | Strata | etcd `v3.7.4` | Redpanda `v26.3.1` |
-|----------|--------|---------------|--------------------|
-| `kv-write` (256 B, 16c / 64c) | [10,589.9](results/m7/strata-kv-write-c16.json) / [20,746.4](results/m7/strata-kv-write-c64.json) ops/s (p99 7.97 / 12.43 ms) | [14,385.8](results/m7/etcd-kv-write-c16.json) / [31,626.5](results/m7/etcd-kv-write-c64.json) ops/s (p99 2.66 / 4.80 ms) | — |
-| `kv-read` (256 B, linearizable, 16c / 64c) | [14,355.6](results/m7/strata-kv-read-c16.json) / [20,149.3](results/m7/strata-kv-read-c64.json) ops/s (p99 1.57 / 4.11 ms) | [19,566.9](results/m7/etcd-kv-read-c16.json) / [56,596.8](results/m7/etcd-kv-read-c64.json) ops/s (p99 1.35 / 2.37 ms) | — |
-| `log-produce` (1 KiB, 3p, 1c) | [1,297.8](results/m7/strata-log-produce-c1.json) rec/s (p99 1.07 ms) | — | [2,815.5](results/m7/redpanda-log-produce-c1.json) rec/s (p99 0.62 ms) |
-| `log-produce` (1 KiB, 3p, 16c) | [10,953.7](results/m7/strata-log-produce-c16.json) rec/s (p99 2.77 ms) | — | [17,741.7](results/m7/redpanda-log-produce-c16.json) rec/s (p99 2.56 ms) |
-| `log-produce` (1 KiB, 3p, 64c) | [25,535.5](results/m7/strata-log-produce-c64.json) rec/s (p99 4.33 ms) | — | [46,572.3](results/m7/redpanda-log-produce-c64.json) rec/s (p99 3.32 ms) |
-| `log-consume` (1 KiB, 1,000/s) | [1,000.0](results/m7/strata-log-consume.json) rec/s (p99 4.26 ms) | — | [1,000.0](results/m7/redpanda-log-consume.json) rec/s (p99 2.66 ms) |
-| `recovery` (20 leader kills, 16c) | [230.6](results/m7/strata-recovery.json) ms median (max 321.7 ms) | [1,466.1](results/m7/etcd-recovery.json) ms median (max 1,881.6 ms) | — |
+| workload | Strata |
+|----------|--------|
+| `kv-write` (256 B, 16c / 64c) | [10,589.9](results/m7/strata-kv-write-c16.json) / [20,746.4](results/m7/strata-kv-write-c64.json) ops/s (p99 7.97 / 12.43 ms) |
+| `kv-read` (256 B, linearizable, 16c / 64c) | [14,355.6](results/m7/strata-kv-read-c16.json) / [20,149.3](results/m7/strata-kv-read-c64.json) ops/s (p99 1.57 / 4.11 ms) |
+| `log-produce` (1 KiB, 3p, 1c) | [1,297.8](results/m7/strata-log-produce-c1.json) rec/s (p99 1.07 ms) |
+| `log-produce` (1 KiB, 3p, 16c) | [10,953.7](results/m7/strata-log-produce-c16.json) rec/s (p99 2.77 ms) |
+| `log-produce` (1 KiB, 3p, 64c) | [25,535.5](results/m7/strata-log-produce-c64.json) rec/s (p99 4.33 ms) |
+| `log-consume` (1 KiB, 1,000/s) | [1,000.0](results/m7/strata-log-consume.json) rec/s (p99 4.26 ms) |
+| `recovery` (20 leader kills, 16c) | [230.6](results/m7/strata-recovery.json) ms median (max 321.7 ms) |
 
 Log runs recorded zero errors (`errors_by_kind` is empty in each JSON). Safety invariants are also checked in [TLA+](spec/StrataRaft.tla).
 
@@ -101,14 +101,6 @@ Run `scripts/m7-cost.sh` to price the AWS setup live, then `STRATA_M7_MAX_USD=8 
 
 Current release: `v0.1.0` · [Public cluster status](http://18.119.114.200/) (read-only 3-node AWS cluster, retires `2027-02-07`).
 
-## Limits
-
-- `STRATA_CLIENT_TOKEN` enables a shared bearer token on the client gRPC listener. Use a private or TLS-protected network because Strata serves plaintext gRPC.
-- Snapshot transfers require memory for a complete snapshot on both peers.
-- A follower more than `STRATA_CATCH_UP_ENTRIES` (default 5,000) log entries behind receives every partition record in its snapshot. A new leader does not keep the old leader's pinned entries, so a leader change during the transfer can cost the follower another snapshot ([local check](results/m8/log-path-check.json)).
-- A follower installs a snapshot on its node loop, so installing a large one can stall it past the election timeout and trigger elections on small machines; there is no PreVote yet.
-- Compaction loads a whole partition into memory before rewriting closed segments.
-- `strata-raftlog-log` alone cannot detect a missing middle segment; `strata-raftlog-raft` refuses a gap on open.
 
 ## Docs
 
