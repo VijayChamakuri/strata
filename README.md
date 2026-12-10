@@ -96,7 +96,7 @@ Run `scripts/m7-cost.sh` to price the AWS setup live, then `STRATA_M7_MAX_USD=8 
 | M4 | Snapshots, joint consensus, ReadIndex reads, real TCP + gRPC |
 | M5 | Partitioned topics, consumer groups, offsets, group commit, compaction |
 | M6 | Kubernetes operator, kind e2e upgrades, Chaos Mesh, metrics, tracing |
-| M7 | Linux benchmarks vs etcd and Redpanda, TLA+ spec, [1,000,000-seed run](BENCHMARKS.md#million-seed-simulator-run-virtual-time) |
+| M7 | Linux cloud benchmarks, TLA+ spec, [1,000,000-seed run](BENCHMARKS.md#million-seed-simulator-run-virtual-time) |
 | M8 | Off-loop chunked snapshots, client auth, bug write-up, break-it challenge, crates/image release |
 
 Current release: `v0.1.0` · [Public cluster status](http://18.119.114.200/) (read-only 3-node AWS cluster, retires `2027-02-07`).
@@ -104,7 +104,7 @@ Current release: `v0.1.0` · [Public cluster status](http://18.119.114.200/) (re
 
 ## Docs
 
-[Usage](docs/usage.md) · [Benchmarks](BENCHMARKS.md) · [Benchmark fairness](docs/design/benchmark-fairness.md) · [Bugs found](docs/bugs-found.md) · [Break-it challenge](docs/challenge.md) · [Blueprint](docs/design/blueprint.md) · [ADRs](docs/adr/) · [Failure modes](docs/design/failure-modes.md) · [Operations runbook](docs/runbook.md) · [TLA+ model](spec/StrataRaft.tla) · [Contributor rules](AGENTS.md)
+[Usage](docs/usage.md) · [Benchmarks](BENCHMARKS.md) · [Benchmark fairness](docs/design/benchmark-fairness.md) · [Bugs found](docs/bugs-found.md) · [Break-it challenge](docs/challenge.md) · [Blueprint](docs/design/blueprint.md) · [ADRs](docs/adr/) · [Failure modes](docs/design/failure-modes.md) · [Operations runbook](docs/runbook.md) · [TLA+ model](spec/StrataRaft.tla) · [Contributor rules](CONTRIBUTING.md)
 
 ## License
 
