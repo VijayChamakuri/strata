@@ -2,8 +2,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="v1.8.0"
-SHA256="28db9aefb82351b746c3d87cfab58a9c82ae704ebcc9ee7544b79e68462d6f1b"
+VERSION="v1.7.4"
+SHA256="936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 JAR="${TLA2TOOLS_JAR:-${ROOT}/target/tla2tools-${VERSION}.jar}"
 URL="https://github.com/tlaplus/tlaplus/releases/download/${VERSION}/tla2tools.jar"
 
