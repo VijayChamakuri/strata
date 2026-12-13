@@ -4,7 +4,7 @@ Every number below is copied from the linked JSON file in `results/`, which reco
 
 ## Headline results
 
-- **Leader-kill recovery (AWS):** Strata median **230.6 ms** ([`results/m7/strata-recovery.json`](results/m7/strata-recovery.json)) vs etcd `v3.7.4` median **1,466.1 ms** ([`results/m7/etcd-recovery.json`](results/m7/etcd-recovery.json)) over `n = 20` leader SIGKILLs under 16-client `kv-write` load (256 B values) on four AWS `i4i.xlarge` instances (`us-east-2`, 3 server nodes + 1 client, Intel Xeon 8375C, 1×937 GB local NVMe `ext4`, Linux `7.0.0-1021-aws`, fsync on commit); election-timeout and heartbeat settings are not recorded in either result file.
+- **Leader-kill recovery (AWS):** Strata median **230.6 ms** ([`results/m7/strata-recovery.json`](results/m7/strata-recovery.json)) vs etcd `v3.7.4` median **1,466.1 ms** ([`results/m7/etcd-recovery.json`](results/m7/etcd-recovery.json)) over `n = 20` leader SIGKILLs under 16-client `kv-write` load (256 B values) on four AWS `i4i.xlarge` instances (`us-east-2`, 3 server nodes + 1 client, Intel Xeon 8375C, 1×937 GB local NVMe `ext4`, Linux `7.0.0-1021-aws`, fsync on commit). Both systems ran on their default timeouts ([`scripts/m7-cloud.sh`](scripts/m7-cloud.sh)): Strata used [`RaftConfig`](crates/strata-raft/src/lib.rs#L43-L57) defaults (heartbeat 50 ms, election timeout randomized 150-300 ms) and etcd `v3.7.4` used its [defaults](https://github.com/etcd-io/etcd/blob/v3.7.4/server/embed/config.go#L533-L534) (heartbeat 100 ms, election timeout 1,000 ms randomized up to 2,000 ms). Most of the gap comes from those timeout settings, so this compares each system's defaults, not election speed at equal settings.
 - **Deterministic simulation (virtual time):** **1,000,000** simulated seeds (`400,000` `faults`, `300,000` `membership`, `300,000` `topics`; `10,000` virtual ms per run) with **0** linearizability violations (`999,990` checker ok, `0` violations, `10` budget-limited unknown on `topics`; 13 JSON files linked under [Million-seed simulator run](#million-seed-simulator-run-virtual-time)).
 - **Simulated power-loss durability (virtual time):** **1,721,340** acknowledged writes with **0** lost and **0** recovery errors across `n = 10,000` runs (`67,735` power losses including `10,000` full-cluster cuts, `torn_writes=true`, `fsync_lies=false`; [`results/m7/power-loss-0-9999.json`](results/m7/power-loss-0-9999.json)).
 - **Real bugs found:** **13** real bugs found and fixed across simulation, fuzzing, chaos tests, and Linux benchmarks ([`docs/bugs-found.md`](docs/bugs-found.md)).
@@ -20,7 +20,7 @@ Four AWS `i4i.xlarge` instances (3 server nodes + 1 client; Intel Xeon Platinum 
 
 #### Leader-kill recovery (AWS, `n = 20` SIGKILLs under 16-client `kv-write` load, 256 B values)
 
-Strata median recovery is **230.6 ms** ([`results/m7/strata-recovery.json`](results/m7/strata-recovery.json)) vs etcd `v3.7.4` median **1,466.1 ms** ([`results/m7/etcd-recovery.json`](results/m7/etcd-recovery.json)) over `n = 20` leader SIGKILLs under 16-client `kv-write` load (256 B values) on four AWS `i4i.xlarge` instances (`us-east-2`, 3 servers + 1 client, local NVMe `ext4`, fsync on commit); election-timeout and heartbeat settings are not recorded in either result file.
+Strata median recovery is **230.6 ms** ([`results/m7/strata-recovery.json`](results/m7/strata-recovery.json)) vs etcd `v3.7.4` median **1,466.1 ms** ([`results/m7/etcd-recovery.json`](results/m7/etcd-recovery.json)) over `n = 20` leader SIGKILLs under 16-client `kv-write` load (256 B values) on four AWS `i4i.xlarge` instances (`us-east-2`, 3 servers + 1 client, local NVMe `ext4`, fsync on commit). Both systems ran on their default timeouts ([`scripts/m7-cloud.sh`](scripts/m7-cloud.sh)): Strata used [`RaftConfig`](crates/strata-raft/src/lib.rs#L43-L57) defaults (heartbeat 50 ms, election timeout randomized 150-300 ms) and etcd `v3.7.4` used its [defaults](https://github.com/etcd-io/etcd/blob/v3.7.4/server/embed/config.go#L533-L534) (heartbeat 100 ms, election timeout 1,000 ms randomized up to 2,000 ms). Most of the gap comes from those timeout settings, so this compares each system's defaults, not election speed at equal settings.
 
 | system | kills (`n`) | background ops / errors (`errors_by_kind`) | min (ms) | median (ms) | p90 (ms) | max (ms) | JSON |
 |--------|------------:|--------------------------------------------|---------:|------------:|---------:|---------:|------|
@@ -90,7 +90,7 @@ cargo run -p strata-raftlog-sim --release --example power_loss -- --from 0 --cou
 
 ### TLA+ model checking (`spec/StrataRaft.tla`)
 
-TLC checks `ElectionSafety`, `LogMatching`, `LeaderCompleteness`, `StateMachineSafety`, and `ReadLinearizability` against [spec/StrataRaft.tla](spec/StrataRaft.tla) with [spec/StrataRaft.cfg](spec/StrataRaft.cfg) (`Servers = {s1, s2, s3}`, `Values = {v1}`, `MaxTerm = 3`, `MaxLogLen = 3`, symmetry reduction) in CI via `scripts/tlc.sh`.
+TLC checks `ElectionSafety`, `LogMatching`, `LeaderCompleteness`, `StateMachineSafety`, and `ReadLinearizability` against [spec/StrataRaft.tla](spec/StrataRaft.tla) with [spec/StrataRaft.cfg](spec/StrataRaft.cfg) (`Servers = {s1, s2, s3}`, `Values = {v1}`, `MaxTerm = 3`, `MaxLogLen = 3`, symmetry reduction). CI runs TLC `v1.7.4` via [`scripts/tlc.sh`](scripts/tlc.sh); the original check recorded in [ADR 0009](docs/adr/0009-benchmarks-and-tla.md) used `v1.8.0`.
 
 ```sh
 scripts/tlc.sh
@@ -148,7 +148,7 @@ Virtual-time results. Profiles are described in [ADR 0005](docs/adr/0005-faults-
 
 #### Real sockets (Mac dev-only, not comparable to AWS Linux results)
 
-Apple M2 (**Mac dev-only**), 3 clients, `fsync=always`, `n = 20` leader SIGKILLs. Recovery time is measured from SIGKILL of the leader process to the first successful committed client write on the new leader; election-timeout and heartbeat settings are not recorded in the JSON.
+Apple M2 (**Mac dev-only**), 3 clients, `fsync=always`, `n = 20` leader SIGKILLs. Recovery time is measured from SIGKILL of the leader process to the first successful committed client write on the new leader; heartbeat 50 ms, election timeout 150-300 ms ([`RaftConfig`](crates/strata-raft/src/lib.rs#L43-L57) defaults).
 
 | kills (`n`) | linearizability | lost acknowledged writes | terms with two leaders | ops completed / indeterminate | recovery min / median / p90 / max (ms) | JSON |
 |------------:|-----------------|-------------------------:|-----------------------:|------------------------------:|---------------------------------------:|------|
@@ -197,7 +197,7 @@ cargo run -p strata-raftlog-server --release --example produce_bench -- --group-
 
 #### Real sockets on M5 code (Mac dev-only, not comparable to AWS Linux results)
 
-Apple M2 (**Mac dev-only**), 3 clients, `fsync=always`, `n = 20` leader SIGKILLs; election-timeout and heartbeat settings are not recorded in the JSON.
+Apple M2 (**Mac dev-only**), 3 clients, `fsync=always`, `n = 20` leader SIGKILLs; heartbeat 50 ms, election timeout 150-300 ms ([`RaftConfig`](crates/strata-raft/src/lib.rs#L43-L57) defaults).
 
 | kills (`n`) | linearizability | lost acknowledged writes | terms with two leaders | final states converged | ops completed / indeterminate | recovery min / median / p90 / max (ms) | JSON |
 |------------:|-----------------|-------------------------:|-----------------------:|------------------------|------------------------------:|---------------------------------------:|------|
