@@ -2,7 +2,7 @@
 
 Raft-replicated durable log and KV store in Rust with a deterministic single-seed fault simulator and linearizability checker.
 
-- **Leader-kill recovery (AWS):** Strata median **230.6 ms** ([`results/m7/strata-recovery.json`](results/m7/strata-recovery.json)) vs etcd `v3.7.4` median **1,466.1 ms** ([`results/m7/etcd-recovery.json`](results/m7/etcd-recovery.json)) over `n = 20` leader SIGKILLs under 16-client `kv-write` load (256 B values) on four AWS `i4i.xlarge` instances (`us-east-2`, 3 server nodes + 1 client, Intel Xeon 8375C, local NVMe `ext4`, fsync on commit); election-timeout and heartbeat settings are not recorded in either result file.
+- **Leader-kill recovery (AWS):** Strata median **230.6 ms** ([`results/m7/strata-recovery.json`](results/m7/strata-recovery.json)) over `n = 20` leader SIGKILLs under 16-client `kv-write` load (256 B values) on four AWS `i4i.xlarge` instances (`us-east-2`, 3 server nodes + 1 client, Intel Xeon 8375C, local NVMe `ext4`, fsync on commit), running on [`RaftConfig`](crates/strata-raft/src/lib.rs#L43-L57) defaults (heartbeat 50 ms, election timeout 150-300 ms).
 - **Deterministic simulation (virtual time):** **1,000,000** simulated seeds with **0** linearizability violations (`400,000` `faults`, `300,000` `membership`, `300,000` `topics`; `10,000` virtual ms per run; `999,990` checker ok, `0` violations, `10` budget-limited unknown on `topics`; 13 JSON files in [`results/m7/`](results/m7/), itemized in [`BENCHMARKS.md`](BENCHMARKS.md#million-seed-simulator-run-virtual-time)), and **13** real bugs found and fixed ([`docs/bugs-found.md`](docs/bugs-found.md)).
 - **Simulated power-loss durability (virtual time):** **1,721,340** acknowledged writes with **0** lost and **0** recovery errors across `n = 10,000` runs (`67,735` power losses including `10,000` full-cluster cuts, `torn_writes=true`, `fsync_lies=false`; [`results/m7/power-loss-0-9999.json`](results/m7/power-loss-0-9999.json)).
 
@@ -42,13 +42,13 @@ Four AWS `i4i.xlarge` instances (3 server nodes + 1 client; Intel Xeon 8375C, 1Ã
 
 | workload | Strata (AWS) | baseline / notes |
 |----------|--------------|------------------|
-| `recovery` (`n = 20` leader kills, 16c, 256 B) | [230.6 ms](results/m7/strata-recovery.json) median (min 182.9, max 321.7 ms) | etcd `v3.7.4`: [1,466.1 ms](results/m7/etcd-recovery.json) median (min 1,056.4, max 1,881.6 ms); election-timeout and heartbeat settings not recorded in either JSON |
+| `recovery` (`n = 20` leader kills, 16c, 256 B) | [230.6 ms](results/m7/strata-recovery.json) median (min 182.9, max 321.7 ms; defaults: heartbeat 50 ms, election timeout 150-300 ms) | etcd `v3.7.4` on its [defaults](https://github.com/etcd-io/etcd/blob/v3.7.4/server/embed/config.go#L533-L534) (heartbeat 100 ms, election timeout 1,000-2,000 ms; [`scripts/m7-cloud.sh`](scripts/m7-cloud.sh)): [1,466.1 ms](results/m7/etcd-recovery.json) median (min 1,056.4, max 1,881.6 ms) |
 | `kv-write` (256 B, 16c / 64c) | [10,589.9](results/m7/strata-kv-write-c16.json) / [20,746.4](results/m7/strata-kv-write-c64.json) ops/s (p99 7.97 / 12.43 ms) | 0 errors |
 | `kv-read` (256 B, linearizable, 16c / 64c) | [14,355.6](results/m7/strata-kv-read-c16.json) / [20,149.3](results/m7/strata-kv-read-c64.json) ops/s (p99 1.57 / 4.11 ms) | 0 errors |
 | `log-produce` (1 KiB, 3p, 1c / 16c / 64c) | [1,297.8](results/m7/strata-log-produce-c1.json) / [10,953.7](results/m7/strata-log-produce-c16.json) / [25,535.5](results/m7/strata-log-produce-c64.json) rec/s (p99 1.07 / 2.77 / 4.33 ms) | 0 errors |
 | `log-consume` (1 KiB, 3p, 1,000/s, 16c) | [1,000.0](results/m7/strata-log-consume.json) rec/s (p99 4.26 ms) | 0 produce / 0 consume errors |
 
-Safety invariants are also model-checked in [TLA+](spec/StrataRaft.tla). Mac numbers in [BENCHMARKS.md](BENCHMARKS.md) are dev-only and not comparable to AWS Linux results.
+In `recovery`, most of the gap comes from those timeout settings, so this compares each system's defaults, not election speed at equal settings. Safety invariants are also model-checked in [TLA+](spec/StrataRaft.tla). Mac numbers in [BENCHMARKS.md](BENCHMARKS.md) are dev-only and not comparable to AWS Linux results.
 
 ## Architecture
 
