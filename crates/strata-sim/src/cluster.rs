@@ -26,7 +26,7 @@ const TOPICS: [(&str, u32, bool); 2] = [("events", 3, false), ("state", 2, true)
 const GROUP: &str = "g";
 const MAX_DELAY_MS: u64 = 30;
 const SETTLE_MS: u64 = 2000;
-const CHECK_BUDGET: u64 = 10_000_000;
+const CHECK_BUDGET: u64 = 100_000_000;
 
 const SEND: u8 = 1;
 const DELIVER: u8 = 2;
